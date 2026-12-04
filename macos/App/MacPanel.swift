@@ -113,7 +113,7 @@ struct MacPanel: View {
             VStack(alignment: .leading, spacing: 14) {
                 Text(account?.profile.email ?? account?.profile.displayName ?? "账号已删除").font(.headline)
                 Text("可用重置次数：\(account?.usage?.resetCreditsRemaining ?? 0)").bold()
-                ForEach((account?.usage?.resetCards ?? []).filter { $0.status == "available" }) { credit in
+                ForEach((account?.usage?.resetCards ?? []).filter { $0.status == "available" }.sorted { (MacTime.date($0.expiresAt) ?? .distantFuture) < (MacTime.date($1.expiresAt) ?? .distantFuture) }) { credit in
                     HStack(alignment: .top) {
                         Text("可用").foregroundStyle(.green); Spacer()
                         VStack(alignment: .leading) { Text("发放时间").foregroundStyle(.secondary); Text(MacTime.display(credit.grantedAt)) }
@@ -166,7 +166,11 @@ struct MacPanel: View {
     private func saveInterval() {
         let minutes: Int
         if interval == -1 { guard custom.allSatisfy({ $0.isASCII && $0.isNumber }), let value = Int(custom), (1...1440).contains(value) else { message = "请输入 1–1440 的整数分钟。"; return }; minutes = value } else { minutes = interval }
-        perform { _ = try await model.request("quotaRefreshInterval", text: String(minutes)); message = "已保存刷新间隔。" }
+        perform {
+            _ = try await model.request("quotaRefreshInterval", text: String(minutes))
+            guard model.state.settings.quotaRefreshIntervalMinutes == minutes else { throw MacFailure(message: model.state.error ?? "账号服务尚未确认刷新间隔，设置未保存，请重试。") }
+            message = "已保存刷新间隔。"
+        }
     }
     private func loadExport() { content = ""; preview = ""; perform { let value = try await model.request("export", account: selection, format: format); content = value.content ?? ""; preview = value.preview ?? "" } }
 }

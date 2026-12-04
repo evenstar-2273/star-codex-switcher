@@ -22,13 +22,13 @@ internal static class MacStorageChecks
             Check(File.ReadAllText(credential) == "replacement", "Existing credentials update atomically");
             var alias = Path.Combine(root, "alias"); Directory.CreateSymbolicLink(alias, store);
             Check(SecureFiles.ResolveStorageRoot(alias) == store, "Configured root aliases resolve once");
-            Directory.Delete(alias); Directory.CreateSymbolicLink(alias, Path.Combine(root, "missing"));
-            Rejected(() => SecureFiles.ResolveStorageRoot(alias)); Directory.Delete(alias);
+            File.Delete(alias); Directory.CreateSymbolicLink(alias, Path.Combine(root, "missing"));
+            Rejected(() => SecureFiles.ResolveStorageRoot(alias)); File.Delete(alias);
             var linked = Path.Combine(store, "external"); Directory.CreateSymbolicLink(linked, root);
             Rejected(() => SecureFiles.AtomicWrite(Path.Combine(linked, "auth.json"), []));
             Rejected(() => SecureFiles.DeleteOwnedDirectory(root, store));
             Check(File.ReadAllText(credential) == "replacement", "Rejected deletion preserves stored data");
-            Directory.Delete(linked);
+            File.Delete(linked);
             Rejected(() => SecureFiles.DeleteOwnedDirectory(store, root));
             Rejected(() => SecureFiles.DeleteOwnedDirectory(root, root));
             var emptyHome = Path.Combine(root, "fresh"); SecureFiles.CreatePrivateDirectory(emptyHome);
