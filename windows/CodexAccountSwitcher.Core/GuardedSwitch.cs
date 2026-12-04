@@ -27,7 +27,7 @@ public sealed class GuardedSwitch(string targetHome, string activeHome, ILoginVa
         targetAccount = target.AccountID;
         var activePath = Path.Combine(activeHome, "auth.json");
         SecureFiles.RejectLinks(activePath);
-        if (File.Exists(activePath)) {
+        if (CredentialFiles.Exists(activePath)) {
             var previous = LoginCredential.Read(activePath);
             original = previous.Bytes; originalAccount = previous.AccountID;
         }
@@ -59,14 +59,14 @@ public sealed class GuardedSwitch(string targetHome, string activeHome, ILoginVa
         progress?.Invoke(new(90, "切换未完成，正在恢复原登录和显示状态…"));
         var path = Path.Combine(activeHome, "auth.json");
         SecureFiles.RejectLinks(path);
-        if (File.Exists(path)) {
+        if (CredentialFiles.Exists(path)) {
             var current = LoginCredential.Read(path);
             if (current.AccountID != targetAccount && current.AccountID != originalAccount)
                 throw new IOException("检测到其他程序已切换账号，已停止自动恢复以保护当前登录。 / Another app changed the active account.");
         }
         repair?.Restore();
-        if (original != null) SecureFiles.AtomicWrite(path, original);
-        else if (File.Exists(path)) File.Delete(path);
+        if (original != null) CredentialFiles.Write(path, original);
+        else if (CredentialFiles.Exists(path)) CredentialFiles.Delete(path);
     }
 
     public static void CheckStorageConfiguration(string home)
@@ -77,7 +77,11 @@ public sealed class GuardedSwitch(string targetHome, string activeHome, ILoginVa
         foreach (var raw in File.ReadLines(path)) {
             var line = raw.Trim();
             if (line.StartsWith('[')) break; // Only root configuration keys apply.
+            #if MACOS
+            if (Regex.IsMatch(line, "^cli_auth_credentials_store\\s*=\\s*['\"]ephemeral['\"]"))
+            #else
             if (Regex.IsMatch(line, "^cli_auth_credentials_store\\s*=\\s*['\"](?:keyring|auto|ephemeral)['\"]"))
+            #endif
                 throw new IOException("此修复版支持 auth.json 文件登录。检测到其他凭据存储方式，已保留当前登录；请使用兼容该存储方式的切换器。 / Unsupported credential store.");
             if (Regex.IsMatch(line, "^forced_login_method\\s*=\\s*['\"]api['\"]"))
                 throw new IOException("Codex 配置强制 API 登录，与 ChatGPT 账号不兼容；此次不切换。 / Incompatible login policy.");

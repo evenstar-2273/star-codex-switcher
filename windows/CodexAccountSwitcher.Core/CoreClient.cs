@@ -60,7 +60,7 @@ public sealed class CoreClient : IAccountClient, IAsyncDisposable
         start.Environment["CODEX_SWITCHER_DATA_HOME"] = dataPath;
         start.Environment["CODEX_SWITCHER_NATIVE_AUTH"] = nativeAccountApi ? "1" : "0";
         if (activeHome != null) start.Environment["CODEX_HOME"] = activeHome;
-        start.Environment["PATH"] = Path.GetDirectoryName(hostPath) + ";" + Environment.GetEnvironmentVariable("PATH");
+        start.Environment["PATH"] = Path.GetDirectoryName(hostPath) + Path.PathSeparator + Environment.GetEnvironmentVariable("PATH");
         process = Process.Start(start) ?? throw new IOException("The shared account core could not start.");
         stderr = Task.Run(async () => {
             var buffer = new char[2048];
@@ -264,7 +264,7 @@ public sealed class CoreClient : IAccountClient, IAsyncDisposable
         } finally { readGate.Release(); }
     }
     private async Task<LoginCredential> SyncOfficialCredentialAsync(Guid id, string path, LoginCredential saved, CancellationToken ct) {
-        if (!File.Exists(activeCredentialPath)) return saved;
+        if (!CredentialFiles.Exists(activeCredentialPath)) return saved;
         var live = LoginCredential.Read(activeCredentialPath);
         if (!CredentialRefreshPolicy.SameIdentity(live, saved) || live.Bytes.SequenceEqual(saved.Bytes)) return saved;
         var markerPath = Path.Combine(Path.GetDirectoryName(path)!, "reauthorization-live.json");
@@ -279,7 +279,7 @@ public sealed class CoreClient : IAccountClient, IAsyncDisposable
         try {
             if (deletedAccounts.ContainsKey(id) || !File.Exists(path) || !LoginCredential.Read(path).Bytes.SequenceEqual(saved.Bytes))
                 throw new IOException("账号凭据已变化，请稍后刷新。");
-            if (!File.Exists(activeCredentialPath) || !LoginCredential.Read(activeCredentialPath).Bytes.SequenceEqual(live.Bytes))
+            if (!CredentialFiles.Exists(activeCredentialPath) || !LoginCredential.Read(activeCredentialPath).Bytes.SequenceEqual(live.Bytes))
                 throw new IOException("Codex 正在更新登录凭据，请稍后刷新。");
             SecureFiles.AtomicWrite(path, live.Bytes);
             return live;
@@ -287,7 +287,7 @@ public sealed class CoreClient : IAccountClient, IAsyncDisposable
     }
     private void PersistRefreshedCredential(string path, LoginCredential previous, LoginCredential refreshed)
     {
-        if (File.Exists(activeCredentialPath)) {
+        if (CredentialFiles.Exists(activeCredentialPath)) {
             var live = LoginCredential.Read(activeCredentialPath);
             if (live.AccountID == refreshed.AccountID) {
                 static string Hash(byte[] bytes) => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes)).ToLowerInvariant();
@@ -311,7 +311,7 @@ public sealed class CoreClient : IAccountClient, IAsyncDisposable
         var profile = new Uri(message.GetProperty("url").GetString()!);
         if (!profile.IsFile) throw new IOException("账号目录无效。");
         var path = Path.GetFullPath(profile.LocalPath).TrimEnd(Path.DirectorySeparatorChar);
-        if (!string.Equals(Path.GetDirectoryName(path), profilesPath, StringComparison.OrdinalIgnoreCase) || !Guid.TryParse(Path.GetFileName(path), out _))
+        if (!string.Equals(Path.GetDirectoryName(path), profilesPath, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal) || !Guid.TryParse(Path.GetFileName(path), out _))
             throw new IOException("账号目录无效。");
         SecureFiles.RejectLinks(path);
         return path;

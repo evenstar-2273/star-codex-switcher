@@ -56,8 +56,13 @@ public actor AccountStore: AccountStoring {
         )[0]
         #endif
         if let baseURL {
+            #if os(Windows)
             self.baseURL = baseURL
             self.legacyBaseURL = legacyBaseURL
+            #else
+            self.baseURL = baseURL.standardizedFileURL.resolvingSymlinksInPath()
+            self.legacyBaseURL = legacyBaseURL?.standardizedFileURL.resolvingSymlinksInPath()
+            #endif
         } else {
             self.baseURL = applicationSupportURL.appending(
                 path: "Codex Account Switcher",
@@ -68,9 +73,14 @@ public actor AccountStore: AccountStoring {
                 directoryHint: .isDirectory
             )
         }
-        self.activeHomeURL = activeHomeURL
+        let selectedHome = activeHomeURL
             ?? ProcessInfo.processInfo.environment["CODEX_HOME"].map { URL(fileURLWithPath: $0) }
             ?? fileManager.homeDirectoryForCurrentUser.appending(path: ".codex", directoryHint: .isDirectory)
+        #if os(Windows)
+        self.activeHomeURL = selectedHome
+        #else
+        self.activeHomeURL = selectedHome.standardizedFileURL.resolvingSymlinksInPath()
+        #endif
     }
 
     private var accountsURL: URL { baseURL.appending(path: "accounts.json") }
@@ -209,7 +219,12 @@ public actor AccountStore: AccountStoring {
     public func activeCodexHome() -> URL { activeHomeURL }
 
     public func activeCredentialExists() -> Bool {
-        fileManager.fileExists(atPath: activeHomeURL.appending(path: "auth.json").path)
+        #if os(macOS)
+        if (try? MacCredentialStore.handles(activeHomeURL)) == true {
+            return (try? MacCredentialStore.read(activeHomeURL)) != nil
+        }
+        #endif
+        return fileManager.fileExists(atPath: activeHomeURL.appending(path: "auth.json").path)
     }
 
     public func createProfileDirectory(id: UUID) throws -> URL {
@@ -223,7 +238,7 @@ public actor AccountStore: AccountStoring {
 
     public func importCurrentProfile(_ profile: AccountProfile) throws {
         let source = activeHomeURL.appending(path: "auth.json")
-        guard fileManager.fileExists(atPath: source.path) else {
+        guard activeCredentialExists() else {
             throw AccountStoreError.activeCredentialMissing
         }
         try importProfile(profile, credential: readChecked(source))
@@ -277,7 +292,7 @@ public actor AccountStore: AccountStoring {
             }
             try checkPath(destination)
             let live = activeHomeURL.appending(path: "auth.json")
-            if fileManager.fileExists(atPath: live.path) {
+            if activeCredentialExists() {
                 let oldLive = try readChecked(live)
                 if try CredentialIdentity.reauthorizationMatches(saved: previous, received: oldLive) {
                     // Persist only a fingerprint, never a second copy of the old token.
@@ -433,7 +448,7 @@ public actor AccountStore: AccountStoring {
             throw AccountStoreError.activeProfileMissing
         }
         let source = activeHomeURL.appending(path: "auth.json")
-        guard fileManager.fileExists(atPath: source.path) else {
+        guard activeCredentialExists() else {
             throw AccountStoreError.activeCredentialMissing
         }
         let bytes = try readChecked(source)
@@ -448,6 +463,9 @@ public actor AccountStore: AccountStoring {
     }
 
     public func clearActiveCredential() throws {
+        #if os(macOS)
+        if try MacCredentialStore.handles(activeHomeURL) { try MacCredentialStore.remove(activeHomeURL); return }
+        #endif
         try checkPath(activeHomeURL.appending(path: "auth.json"))
         try fileManager.removeItem(at: activeHomeURL.appending(path: "auth.json"))
     }
@@ -582,16 +600,31 @@ public actor AccountStore: AccountStoring {
         #if os(Windows)
         let error = switcher_check_path(path.path)
         guard error == 0 else { throw windowsError(error) }
+        #else
+        var current = path.standardizedFileURL
+        while current.path != "/" {
+            let attributes = try? fileManager.attributesOfItem(atPath: current.path)
+            if attributes?[.type] as? FileAttributeType == .typeSymbolicLink {
+                throw CocoaError(.fileReadNoPermission)
+            }
+            current.deleteLastPathComponent()
+        }
         #endif
     }
 
     private func readChecked(_ path: URL) throws -> Data {
         try checkPath(path)
+        #if os(macOS)
+        if path.standardizedFileURL == activeHomeURL.appending(path: "auth.json").standardizedFileURL,
+           try MacCredentialStore.handles(activeHomeURL) {
+            guard let bytes = try MacCredentialStore.read(activeHomeURL) else { throw AccountStoreError.activeCredentialMissing }
+            return bytes
+        }
+        #endif
         return try Data(contentsOf: path)
     }
 
     private func removeProfileDirectory(_ path: URL) throws {
-        #if os(Windows)
         func checkTree(_ directory: URL) throws {
             try checkPath(directory)
             for child in try fileManager.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.isDirectoryKey]) {
@@ -600,11 +633,17 @@ public actor AccountStore: AccountStoring {
             }
         }
         try checkTree(path)
-        #endif
         try fileManager.removeItem(at: path)
     }
 
     private func secureAtomicWrite(_ bytes: Data, to destination: URL) throws {
+        try checkPath(destination)
+        #if os(macOS)
+        if destination.standardizedFileURL == activeHomeURL.appending(path: "auth.json").standardizedFileURL,
+           try MacCredentialStore.handles(activeHomeURL) {
+            try MacCredentialStore.write(bytes, home: activeHomeURL); return
+        }
+        #endif
         #if os(Windows)
         let error = bytes.withUnsafeBytes { buffer in
             switcher_atomic_write(destination.path, buffer.baseAddress, buffer.count)

@@ -11,7 +11,7 @@ internal static class CredentialRefreshPolicy
         return json.RootElement.GetProperty("tokens").TryGetProperty("refresh_token", out var token) ? token.GetString() : null;
     }
     internal static bool Owns(string activePath, LoginCredential credential) {
-        if (!File.Exists(activePath)) return false;
+        if (!CredentialFiles.Exists(activePath)) return false;
         var live = LoginCredential.Read(activePath);
         var refresh = RefreshToken(credential);
         return SameIdentity(live, credential) && !string.IsNullOrWhiteSpace(refresh) && RefreshToken(live) == refresh;

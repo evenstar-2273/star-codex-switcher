@@ -1,0 +1,181 @@
+import AppKit
+import ServiceManagement
+import SwiftUI
+import UniformTypeIdentifiers
+
+struct MacPanel: View {
+    @ObservedObject var model: MacModel
+    let panel: String
+    let selection: UUID?
+    let close: () -> Void
+    @State private var text = ""
+    @State private var format = "Star"
+    @State private var content = ""
+    @State private var preview = ""
+    @State private var message = ""
+    @State private var busy = false
+    @State private var interval = 5
+    @State private var custom = "5"
+    @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
+    private var account: MacAccount? { model.state.accounts.first { $0.id == selection } }
+    private var title: String { switch panel { case "add": selection == nil ? "添加账号" : "重新授权"; case "import": "导入账号"; case "export": "导出账号"; case "reset": "使用重置卡"; case "sort": "账号排序"; default: "设置" } }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            HStack { Text(title).font(.title.bold()); Spacer(); Button("关闭") { close() }.disabled(busy || model.state.isAddingAccount) }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    switch panel {
+                    case "add": addView
+                    case "import": importView
+                    case "export": exportView
+                    case "reset": resetView
+                    case "sort": sortView
+                    default: settingsView
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }
+            if !message.isEmpty { Text(message).font(.callout).foregroundStyle(message.hasPrefix("已") ? .green : .orange).textSelection(.enabled) }
+            if busy { ProgressView("正在处理…") }
+        }.padding(28).frame(width: 640, height: panel == "reset" || panel == "settings" ? 590 : 500)
+            .interactiveDismissDisabled(busy || model.state.isAddingAccount)
+            .onAppear {
+                let minutes = model.state.settings.quotaRefreshIntervalMinutes
+                custom = String(max(1, minutes)); interval = [0, 2, 5, 10, 15].contains(minutes) ? minutes : -1
+                if panel == "export" { loadExport() }
+            }
+            .onChange(of: model.state.isAddingAccount) { old, new in
+                if panel == "add" && old && !new { if let error = model.state.error { message = error } else { close() } }
+            }
+    }
+    private var addView: some View {
+        VStack(alignment: .leading, spacing: 22) {
+            Text(selection == nil ? "使用官方浏览器授权添加账号，无需安装 Codex 命令行。" : "授权后会更新这个账号的凭据，保留账号记录与排序。请使用同一用户及工作区。")
+            if model.state.isAddingAccount {
+                ProgressView("正在等待浏览器授权…")
+                Button("取消添加") { perform { _ = try await model.request("cancelAdd"); close() } }
+            } else {
+                Button { model.run("add", account: selection) } label: { Label("浏览器授权", systemImage: "globe").frame(maxWidth: .infinity).padding(8) }.buttonStyle(.borderedProminent).disabled(busy)
+                if selection == nil {
+                    Divider(); Text("从这台电脑当前的 Codex 登录中获取账号。").foregroundStyle(.secondary)
+                    Button { perform { _ = try await model.request("register"); if let error = model.state.error { throw MacFailure(message: error) }; close() } } label: { Label("获取本地账号", systemImage: "internaldrive").frame(maxWidth: .infinity).padding(8) }.disabled(busy)
+                }
+            }
+        }
+    }
+    private var importView: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("粘贴账号 JSON 或 auth.json，支持多个账号及四种导出格式。")
+            TextEditor(text: $text).font(.system(.body, design: .monospaced)).frame(height: 240).border(.secondary.opacity(0.3))
+            HStack {
+                Button("选择文件") {
+                    let picker = NSOpenPanel(); picker.allowedContentTypes = [.json]; picker.allowsMultipleSelection = true
+                    guard picker.runModal() == .OK else { return }
+                    do {
+                        var items: [Any] = []
+                        for url in picker.urls {
+                            let data = try Data(contentsOf: url); guard data.count < 8 * 1024 * 1024 else { throw MacFailure(message: "文件过大，请分批导入。") }
+                            let object = try JSONSerialization.jsonObject(with: data)
+                            // Preserve nested export containers for the shared parser.
+                            if picker.urls.count == 1 { text = String(decoding: data, as: UTF8.self); return }
+                            if let array = object as? [Any] { items += array }
+                            else if let container = object as? [String: Any], let array = container["accounts"] as? [Any] { items += array }
+                            else { items.append(object) }
+                        }
+                        text = String(decoding: try JSONSerialization.data(withJSONObject: items), as: UTF8.self)
+                    } catch { message = "文件无法读取或 JSON 格式不正确，请检查后重试。" }
+                }.disabled(busy)
+                Button("清空") { text = "" }.disabled(busy); Spacer()
+                Button("导入账号") { perform { _ = try await model.request("import", text: text); text = ""; close() } }.buttonStyle(.borderedProminent).disabled(busy || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+            Text("导入后不会切换当前登录。").font(.caption).foregroundStyle(.secondary)
+        }
+    }
+    private var exportView: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Picker("导出格式", selection: $format) { Text("Star Codex Switcher").tag("Star"); Text("auth.json").tag("AuthJson"); Text("sub2api").tag("Sub2api"); Text("CPA").tag("Cpa") }.onChange(of: format) { _, _ in loadExport() }.disabled(busy)
+            Text("预览隐藏凭据；复制和下载会包含完整账号凭据。").font(.caption).foregroundStyle(.secondary)
+            ScrollView { Text(preview).font(.system(.caption, design: .monospaced)).frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled) }.frame(height: 230)
+            HStack {
+                Button("复制") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(content, forType: .string); message = "已复制完整账号数据。" }.disabled(content.isEmpty || busy)
+                Button("下载 JSON") {
+                    let save = NSSavePanel(); save.allowedContentTypes = [.json]; save.nameFieldStringValue = "star-codex-account.json"
+                    guard save.runModal() == .OK, let url = save.url else { return }
+                    do { try Data(content.utf8).write(to: url, options: .atomic); try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path); message = "已保存导出文件。" }
+                    catch { message = "无法保存文件，请选择可写入的位置。" }
+                }.buttonStyle(.borderedProminent).disabled(content.isEmpty || busy)
+            }
+        }
+    }
+    private var resetView: some View {
+        TimelineView(.periodic(from: .now, by: 30)) { timeline in
+            VStack(alignment: .leading, spacing: 14) {
+                Text(account?.profile.email ?? account?.profile.displayName ?? "账号已删除").font(.headline)
+                Text("可用重置次数：\(account?.usage?.resetCreditsRemaining ?? 0)").bold()
+                ForEach((account?.usage?.resetCards ?? []).filter { $0.status == "available" }) { credit in
+                    HStack(alignment: .top) {
+                        Text("可用").foregroundStyle(.green); Spacer()
+                        VStack(alignment: .leading) { Text("发放时间").foregroundStyle(.secondary); Text(MacTime.display(credit.grantedAt)) }
+                        Spacer()
+                        VStack(alignment: .leading) { Text("到期时间").foregroundStyle(.secondary); Text(MacTime.display(credit.expiresAt)); Text("（\(MacTime.remaining(credit.expiresAt, now: timeline.date))）") }.foregroundStyle(Color.expiry(credit.expiresAt, now: timeline.date, reset: true))
+                    }.padding().background(.quaternary, in: RoundedRectangle(cornerRadius: 10))
+                }
+                ForEach(Array((selection.flatMap { model.presentation[$0]?.windows } ?? []).enumerated()), id: \.offset) { _, window in
+                    HStack { Text("额度自动恢复：\(MacTime.window(window.seconds)) \(MacTime.display(window.resetsAt))"); Text("（\(MacTime.remaining(window.resetsAt, now: timeline.date))）").foregroundStyle(.green) }.font(.caption)
+                }
+                Text("本次操作将消耗 1 张最近到期的重置卡。完成后刷新额度与次数，不会切换当前登录。").padding().background(.orange.opacity(0.15), in: RoundedRectangle(cornerRadius: 10))
+                HStack { Spacer(); Button("取消") { close() }.disabled(busy); Button { perform { _ = try await model.request("resetQuota", account: selection); if let error = model.state.error { throw MacFailure(message: error) }; close() } } label: { HStack { if busy { ProgressView().controlSize(.small) }; Text(busy ? "重置中…" : "使用最近到期重置") } }.buttonStyle(.borderedProminent).disabled(busy || (account?.usage?.resetCreditsRemaining ?? 0) <= 0) }
+            }
+        }
+    }
+    private var sortView: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("可在主页面直接拖拽账号卡片，也可以使用下方按钮。排序自动保存，当前使用账号仍置顶。").foregroundStyle(.secondary)
+            ForEach(Array(model.accounts.enumerated()), id: \.element.id) { index, row in
+                HStack { Text(row.profile.email ?? row.profile.displayName); Spacer(); Button { if index > 0 { model.move(row.id, before: model.accounts[index - 1].id) } } label: { Image(systemName: "arrow.up") }.disabled(index == 0); Button { if index + 1 < model.accounts.count { model.move(model.accounts[index + 1].id, before: row.id) } } label: { Image(systemName: "arrow.down") }.disabled(index + 1 == model.accounts.count) }.padding(10)
+            }
+        }
+    }
+    private var settingsView: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            Picker("外观", selection: $model.theme) { Text("跟随系统").tag("system"); Text("浅色").tag("light"); Text("深色").tag("dark") }.onChange(of: model.theme) { _, _ in model.saveAppearance() }
+            Picker("主题色", selection: $model.accent) { Text("紫色").tag("purple"); Text("蓝色").tag("blue"); Text("青色").tag("teal"); Text("橙色").tag("orange") }.onChange(of: model.accent) { _, _ in model.saveAppearance() }
+            Divider()
+            Text("额度定时刷新").font(.headline)
+            HStack {
+                Picker("刷新间隔", selection: $interval) { Text("禁用").tag(0); ForEach([2, 5, 10, 15], id: \.self) { Text("\($0) 分钟").tag($0) }; Text("自定义").tag(-1) }
+                if interval == -1 { TextField("整数", text: $custom).frame(width: 65); Text("分钟") }
+                Button("保存") { saveInterval() }.disabled(busy)
+            }.onSubmit(saveInterval)
+            Text("自定义范围 1–1440 分钟。后台静默刷新；禁用不影响手动刷新和到期前自动使用重置卡。应用驻留菜单栏时仍可刷新，电脑需保持唤醒。").font(.caption).foregroundStyle(.secondary)
+            Toggle("到期前自动使用重置卡", isOn: Binding(get: { model.state.settings.autoResetEnabled }, set: { model.run("autoReset", value: $0) })).disabled(model.foreground)
+            Toggle("登录时启动", isOn: $launchAtLogin).onChange(of: launchAtLogin) { _, enabled in
+                do { if enabled { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }; if SMAppService.mainApp.status == .requiresApproval { SMAppService.openSystemSettingsLoginItems() } }
+                catch { message = "无法修改登录项，请在系统设置的登录项中确认。"; launchAtLogin = SMAppService.mainApp.status == .enabled }
+            }
+            Divider(); MacUpdateSettings(updater: model.updater)
+        }
+    }
+    private func perform(_ operation: @escaping @MainActor () async throws -> Void) {
+        guard !busy else { return }; busy = true; message = ""
+        Task { defer { busy = false }; do { try await operation() } catch { message = error.localizedDescription } }
+    }
+    private func saveInterval() {
+        let minutes: Int
+        if interval == -1 { guard custom.allSatisfy({ $0.isASCII && $0.isNumber }), let value = Int(custom), (1...1440).contains(value) else { message = "请输入 1–1440 的整数分钟。"; return }; minutes = value } else { minutes = interval }
+        perform { _ = try await model.request("quotaRefreshInterval", text: String(minutes)); message = "已保存刷新间隔。" }
+    }
+    private func loadExport() { content = ""; preview = ""; perform { let value = try await model.request("export", account: selection, format: format); content = value["content"] as? String ?? ""; preview = value["preview"] as? String ?? "" } }
+}
+
+private struct MacUpdateSettings: View {
+    @ObservedObject var updater: MacUpdater
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack { Text("Star Codex Switcher \(updater.currentVersion)").font(.headline); Spacer(); Button("检查更新") { updater.checkForUpdates() }.disabled(updater.accountOperationInProgress || updater.isInstalling) }
+            if let version = updater.availableVersion { Text("发现新版本 \(version)").foregroundStyle(.green) }
+            if let error = updater.lastError { Text(error).foregroundStyle(.orange).font(.caption) }
+            Toggle("自动检查更新", isOn: Binding(get: { updater.automaticallyChecks }, set: { updater.setAutomaticallyChecks($0) }))
+            Text("仅使用当前芯片对应的更新包。").font(.caption).foregroundStyle(.secondary)
+        }
+    }
+}

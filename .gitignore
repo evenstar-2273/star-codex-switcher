@@ -11,6 +11,10 @@ env.txt
 windows/**/bin/
 windows/**/obj/
 windows/artifacts/
+macos/**/bin/
+macos/**/obj/
+macos/artifacts/
+macos/**/__pycache__/
 
 # Local credentials, exported accounts and diagnostic output are never source.
 auth.json
@@ -32,7 +36,7 @@ npm/
 .github/*-workflows/
 Sources/CodexAccountSwitcher/
 Tests/CodexAccountSwitcherTests/
-Checks/
+/Checks/
 Package.resolved
 scripts/tests/
 scripts/*.mjs

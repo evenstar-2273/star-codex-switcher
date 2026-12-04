@@ -10,10 +10,7 @@ public sealed record LoginCredential(string AccountID, string Email, string Acce
 {
     public static LoginCredential Read(string path)
     {
-        SecureFiles.RejectLinks(path);
-        if (!File.Exists(path) || new FileInfo(path).Length > 1024 * 1024)
-            throw new IOException("登录文件缺失或过大。请重新添加账号。 / Invalid login file.");
-        return Parse(File.ReadAllBytes(path));
+        return Parse(CredentialFiles.Read(path));
     }
 
     public static LoginCredential Parse(byte[] bytes)

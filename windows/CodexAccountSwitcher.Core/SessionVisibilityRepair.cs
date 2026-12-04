@@ -17,7 +17,7 @@ internal sealed class SessionVisibilityRepair : IDisposable
     private readonly string home;
     private readonly List<DatabaseEdit> edits = [];
     private readonly List<TimeEdit> times = [];
-    private readonly Dictionary<string, string?> rolloutPaths = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, string?> rolloutPaths = new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
     private string StatePath => Path.Combine(home, ".codex-global-state.json");
     private byte[]? beforeState, afterState;
     private bool stateWritten;
@@ -217,7 +217,7 @@ internal sealed class SessionVisibilityRepair : IDisposable
     {
         string path;
         try { path = Path.GetFullPath(raw, home); } catch (Exception ex) when (ex is ArgumentException or NotSupportedException) { return null; }
-        if (!path.StartsWith(Path.TrimEndingDirectorySeparator(home) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) ||
+        if (!path.StartsWith(Path.TrimEndingDirectorySeparator(home) + Path.DirectorySeparatorChar, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal) ||
             !(path.EndsWith(".jsonl", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".jsonl.zst", StringComparison.OrdinalIgnoreCase))) return null;
         SecureFiles.RejectLinks(path);
         if (File.Exists(path)) return path;

@@ -1,0 +1,95 @@
+name: Mac dual-architecture validation (no release)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ['codex/macos-validation']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-validation-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            arch: arm64
+          - runner: macos-15-intel
+            arch: x64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Confirm native chip and build toolchain
+        run: |
+          uname -m
+          sw_vers
+          swift --version
+          dotnet --info
+      - name: Check shared storage, authorization and native model
+        env:
+          STAR_MAC_KEYCHAIN_TEST: '1'
+        run: |
+          swift test
+          dotnet run --project macos/Checks -c Release -- portable
+          dotnet run --project macos/Checks -c Release
+      - name: Compile independent native DMG and inspect bundled runtime
+        run: python3 macos/scripts/build.py --arch ${{ matrix.arch }}
+      - name: Check Swift host integration using packaged component
+        run: |
+          python3 - <<'PY'
+          import pathlib, subprocess
+          package = pathlib.Path('macos/artifacts/latest-${{ matrix.arch }}.txt').read_text().strip()
+          host = pathlib.Path(package).parent / 'image/Star Codex Switcher.app/Contents/Helpers/StarSwitcherBackend.app/Contents/MacOS/SwitcherHost'
+          subprocess.run(['dotnet', 'run', '--project', 'macos/Checks', '-c', 'Release', '--', 'host', str(host)], check=True)
+          PY
+      - name: Verify mounted installation and replacement entry point
+        run: python3 macos/scripts/check_dmg.py --arch ${{ matrix.arch }}
+      - name: Keep validation packages (not GitHub Release)
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-preview-${{ matrix.arch }}-${{ github.sha }}
+          path: |
+            macos/artifacts/build-${{ matrix.arch }}-*/*.dmg
+            macos/artifacts/build-${{ matrix.arch }}-*/*.sha256
+          if-no-files-found: error
+
+  compatibility:
+    needs: validate
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-26
+            arch: arm64
+          - runner: macos-26-intel
+            arch: x64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: macos-preview-${{ matrix.arch }}-${{ github.sha }}
+          path: macos/artifacts/compatibility
+      - name: Verify the same package on the newer macOS
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          root = pathlib.Path('macos/artifacts')
+          packages = list((root / 'compatibility').rglob('*.dmg'))
+          assert len(packages) == 1
+          (root / 'latest-${{ matrix.arch }}.txt').write_text(str(packages[0].resolve()))
+          PY
+          python3 macos/scripts/check_dmg.py --arch ${{ matrix.arch }}

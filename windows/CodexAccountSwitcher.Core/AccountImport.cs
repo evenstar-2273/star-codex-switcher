@@ -59,7 +59,7 @@ public static class AccountImport
             : new JsonObject { ["accounts"] = new JsonArray() };
         var rows = registry["accounts"]!.AsArray();
         var activePath = Path.Combine(activeHome, "auth.json");
-        var activeID = File.Exists(activePath) ? LoginCredential.Read(activePath).AccountID : null;
+        var activeID = CredentialFiles.Exists(activePath) ? LoginCredential.Read(activePath).AccountID : null;
         var changes = new List<(string Path, byte[]? Previous)>();
         var created = new List<string>();
         var added = 0; var updated = 0; var skipped = 0;

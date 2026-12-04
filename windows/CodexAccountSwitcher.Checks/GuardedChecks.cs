@@ -59,10 +59,13 @@ internal static class GuardedChecks
                 Require(LoginCredential.Read(Path.Combine(active, "auth.json")).AccountID == "third-party", "Do not overwrite another tool's switch");
             }
             File.WriteAllBytes(Path.Combine(active, "auth.json"), a.Bytes);
-            File.WriteAllText(Path.Combine(active, "config.toml"), "cli_auth_credentials_store = 'keyring'\n");
-            using (var guard = new GuardedSwitch(target, active, new Validator(), new FakeDesktop()))
-                await Throws(() => guard.CloseAsync(default));
-            File.Delete(Path.Combine(active, "config.toml"));
+            // macOS has an official Keychain adapter; Windows still rejects this mode.
+            if (!OperatingSystem.IsMacOS()) {
+                File.WriteAllText(Path.Combine(active, "config.toml"), "cli_auth_credentials_store = 'keyring'\n");
+                using (var guard = new GuardedSwitch(target, active, new Validator(), new FakeDesktop()))
+                    await Throws(() => guard.CloseAsync(default));
+                File.Delete(Path.Combine(active, "config.toml"));
+            }
 
             // Nested auth plus flat and nested account exports, multiple workspaces per email.
             var flat = JsonNode.Parse(b.Bytes)!["tokens"]!.DeepClone();

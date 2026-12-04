@@ -21,3 +21,11 @@ let package = Package(
         .testTarget(name: "SwitcherCoreTests", dependencies: ["SwitcherCore"]),
     ]
 )
+
+#if os(macOS)
+package.platforms = [.macOS(.v15)]
+package.dependencies.append(.package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.9.6"))
+package.products.append(.executable(name: "StarCodexSwitcher", targets: ["StarCodexSwitcher"]))
+package.targets.append(.executableTarget(name: "StarCodexSwitcher", dependencies: [.product(name: "Sparkle", package: "Sparkle")], path: "macos/App"))
+package.targets.append(.testTarget(name: "MacAppTests", dependencies: ["StarCodexSwitcher"], path: "macos/Tests"))
+#endif

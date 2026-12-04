@@ -10,6 +10,8 @@ public static class WindowsHttp
     public static HttpClientHandler Handler()
     {
         var handler = new HttpClientHandler { AllowAutoRedirect = false };
+        // On macOS .NET reads the system proxy and standard proxy environment settings.
+        if (!OperatingSystem.IsWindows()) return handler;
         // Desktop apps follow the user's Windows proxy, rather than inherited shell proxy variables.
         using var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Internet Settings");
         if (key?.GetValue("ProxyEnable") is int enabled && enabled != 0 && key.GetValue("ProxyServer") is string server) {

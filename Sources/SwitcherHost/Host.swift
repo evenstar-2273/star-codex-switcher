@@ -202,6 +202,9 @@ private enum HostError: LocalizedError {
 @main
 struct SwitcherHost {
     static func main() async {
+        #if os(macOS)
+        if Array(CommandLine.arguments.dropFirst()) == ["--credential-store"] { MacCredentialStore.bridge(); return }
+        #endif
         let host = Host()
         await Task.detached {
             while let line = readLine() { await host.accept(line) }
