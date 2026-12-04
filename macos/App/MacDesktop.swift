@@ -47,7 +47,15 @@ enum MacDesktop {
         while changed { changed = false; for row in before where descendants.contains(row.parent) && !descendants.contains(row.pid) { descendants.insert(row.pid); changed = true } }
         // Cockpit captures owned direct stdio app-servers before their UI parent exits.
         // Preserve independent CLI sessions even when they use the same executable.
-        let servers = before.filter { row in descendants.contains(row.pid) && !roots.contains(row.pid) && row.command.contains(" app-server") && paths.contains(where: { row.command.hasPrefix($0 + "/Contents/Resources/") || row.command.hasPrefix("\"" + $0 + "/Contents/Resources/") }) }
+        var servers: [Entry] = []
+        for row in before where descendants.contains(row.pid) && !roots.contains(row.pid) {
+            let candidates = paths.filter { bundle in MacProcessIdentity.bundledExecutables(bundle).contains { executable in
+                row.command.hasPrefix(executable + " ") || row.command.hasPrefix("\"" + executable + "\" ")
+            } }
+            if candidates.isEmpty { continue }
+            let identity = try MacProcessIdentity.inspect(pid: row.pid)
+            if candidates.contains(where: { MacProcessIdentity.isDirectAppServer(identity, bundle: $0) }) { servers.append(row) }
+        }
         for app in apps where !app.isTerminated { _ = app.terminate() }
         let deadline = Date().addingTimeInterval(30)
         while apps.contains(where: { !$0.isTerminated }) {
@@ -68,7 +76,10 @@ enum MacDesktop {
     static func open() async throws {
         let configuration = NSWorkspace.OpenConfiguration(); configuration.activates = true; configuration.createsNewApplicationInstance = true
         configuration.environment = ["CODEX_HOME": try MacProcessIdentity.resolvedHome(ProcessInfo.processInfo.environment["CODEX_HOME"])]
-        let launched = try await NSWorkspace.shared.openApplication(at: installed(), configuration: configuration)
+        let application = try installed()
+        let launched: NSRunningApplication
+        do { launched = try await NSWorkspace.shared.openApplication(at: application, configuration: configuration) }
+        catch { throw MacFailure(message: "Codex 无法启动，请确认官方桌面应用安装完整后重试。") }
         let deadline = Date().addingTimeInterval(15)
         while !launched.isFinishedLaunching {
             guard Date() < deadline else { throw MacFailure(message: "Codex 启动超时，请检查安装后重试。") }

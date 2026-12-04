@@ -2,6 +2,23 @@ import Foundation
 import Testing
 @testable import StarCodexSwitcher
 
+@Test func onlyDirectBundledAppServersAreEligibleForShutdown() {
+    let bundle = "/Applications/中文 Codex.app"
+    for executable in MacProcessIdentity.bundledExecutables(bundle) {
+        func matches(_ args: [String], executable override: String? = nil) -> Bool {
+            MacProcessIdentity.isDirectAppServer(.init(executable: override ?? executable, arguments: [executable] + args, home: nil), bundle: bundle)
+        }
+        #expect(matches(["app-server"]))
+        #expect(matches(["-c", "instructions=keep app-server as text", "--enable=test", "app-server", "--analytics-default-enabled"]))
+        #expect(!matches(["exec", "app-server"]))
+        #expect(!matches(["app-server", "daemon"]))
+        #expect(!matches(["-c", "app-server"]))
+        #expect(!matches(["--config=", "app-server"]))
+        #expect(!matches(["--unknown", "app-server"]))
+        #expect(!matches(["app-server"], executable: executable + "-other"))
+    }
+}
+
 @Test func processHomePreservesSpacesAndIgnoresArguments() throws {
     // KERN_PROCARGS2: argc, executable, padding, argv, environment.
     let strings = "/Applications/Codex.app/Contents/MacOS/Codex\0\0Codex\0CODEX_HOME=/wrong-argument\0HOME=/Users/fixture\0CODEX_HOME=/Users/fixture/中文 空格/.codex\0\0"
