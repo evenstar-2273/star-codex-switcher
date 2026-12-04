@@ -148,8 +148,9 @@ def main():
     signing = ["--force", "--sign", identity]
     if identity != "-":
         signing += ["--timestamp", "--options", "runtime"]
-    # Managed DLLs/config are bundled into the apphost. Native runtime libraries
-    # stay beside it (no first-launch extraction). MacOS contains native code only.
+    # Managed DLLs/config are bundled into the apphost. Current .NET macOS packs
+    # link CoreCLR into singlefilehost; any remaining native libraries stay beside
+    # it (no first-launch extraction). MacOS contains native code only.
     if any(path.suffix in [".dll", ".json", ".pdb"] for path in backend.iterdir()):
         raise RuntimeError("后端仍有未打包的托管组件，停止签名。")
     # Sign from the inside out; signing a bundle's main executable also signs its

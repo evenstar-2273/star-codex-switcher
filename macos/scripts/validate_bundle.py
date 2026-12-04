@@ -33,7 +33,10 @@ def validate(app, arch):
     run("codesign", "--verify", "--deep", "--strict", app)
     backend = contents / "Helpers/StarSwitcherBackend.app/Contents/MacOS"
     assert (backend / "SwitcherHost").is_file()
-    assert (backend / "libcoreclr.dylib").is_file(), "Self-contained .NET runtime missing"
+    # Current .NET macOS singlefilehost statically includes CoreCLR; a separate
+    # libcoreclr.dylib is not required. Verify embedded framework assemblies and
+    # execute the actual backend below with SDK/runtime discovery disabled.
+    assert b"System.Private.CoreLib.dll" in (backend / "StarSwitcherBridge").read_bytes(), "Bundled .NET framework missing"
     assert (contents / "Resources/AppIcon.icns").is_file()
     assert (contents / "Frameworks/Sparkle.framework").exists()
     root = Path(tempfile.mkdtemp(prefix="star-mac-smoke-")).resolve()
@@ -42,6 +45,10 @@ def validate(app, arch):
         environment.pop(key, None)
     environment.update(PATH="/usr/bin:/bin:/usr/sbin:/sbin", CODEX_HOME=str(root / "codex"),
                        CODEX_SWITCHER_DATA_HOME=str(root / "accounts"), STAR_MAC_SMOKE_REPORT=str(root / "ui-ready.json"))
+    empty_runtime = root / "no-system-dotnet"
+    empty_runtime.mkdir()
+    environment.update(DOTNET_ROOT=str(empty_runtime), DOTNET_ROOT_ARM64=str(empty_runtime),
+                       DOTNET_ROOT_X64=str(empty_runtime), DOTNET_MULTILEVEL_LOOKUP="0")
     # An empty store must initialize without Codex CLI, Codex Desktop, SDKs or login.
     bridge = subprocess.Popen([str(backend / "StarSwitcherBridge")], env=environment,
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
