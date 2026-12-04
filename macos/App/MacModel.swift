@@ -21,7 +21,7 @@ final class MacModel: ObservableObject {
     private var process: Process?
     private var input: FileHandle?
     private var nextID = 0
-    private var pending: [Int: CheckedContinuation<[String: Any], Error>] = [:]
+    private var pending: [Int: CheckedContinuation<MacReply, Error>] = [:]
     private var reader: Task<Void, Never>?
     private var progressDismissal: Task<Void, Never>?
     private var updaterObservation: AnyCancellable?
@@ -56,7 +56,7 @@ final class MacModel: ObservableObject {
             var data = try JSONSerialization.data(withJSONObject: message); data.append(10); try input.write(contentsOf: data)
         } catch { throw MacFailure(message: "账号服务连接已中断，请重新打开应用。") }
     }
-    func request(_ command: String, account: UUID? = nil, text: String? = nil, value: Bool? = nil, format: String? = nil) async throws -> [String: Any] {
+    func request(_ command: String, account: UUID? = nil, text: String? = nil, value: Bool? = nil, format: String? = nil) async throws -> MacReply {
         nextID += 1; let id = nextID
         var message: [String: Any] = ["id": id, "command": command]
         if let account { message["accountID"] = account.uuidString }; if let text { message["text"] = text }
@@ -98,7 +98,10 @@ final class MacModel: ObservableObject {
             case "completed":
                 guard let id = message["id"] as? Int, let continuation = pending.removeValue(forKey: id) else { return }
                 if let failure = message["error"] as? String { continuation.resume(throwing: MacFailure(message: failure)) }
-                else { continuation.resume(returning: message["result"] as? [String: Any] ?? [:]) }
+                else {
+                    do { continuation.resume(returning: try decode(message["result"] as? [String: Any] ?? [:], as: MacReply.self)) }
+                    catch { continuation.resume(throwing: MacFailure(message: "账号服务返回的数据无法识别，请重试。")) }
+                }
                 if progress != nil && (message["error"] as? String != nil || state.error != nil) { progress = nil }
             case "progress":
                 progressDismissal?.cancel(); progress = try decode(message["progress"]!, as: MacProgress.self)

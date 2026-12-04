@@ -164,7 +164,7 @@ struct MacPanel: View {
         if interval == -1 { guard custom.allSatisfy({ $0.isASCII && $0.isNumber }), let value = Int(custom), (1...1440).contains(value) else { message = "请输入 1–1440 的整数分钟。"; return }; minutes = value } else { minutes = interval }
         perform { _ = try await model.request("quotaRefreshInterval", text: String(minutes)); message = "已保存刷新间隔。" }
     }
-    private func loadExport() { content = ""; preview = ""; perform { let value = try await model.request("export", account: selection, format: format); content = value["content"] as? String ?? ""; preview = value["preview"] as? String ?? "" } }
+    private func loadExport() { content = ""; preview = ""; perform { let value = try await model.request("export", account: selection, format: format); content = value.content ?? ""; preview = value.preview ?? "" } }
 }
 
 private struct MacUpdateSettings: View {

@@ -18,6 +18,7 @@ struct MacSnapshot: Decodable {
 struct MacBadge: Decodable { let key: String; let label: String; let background: String; let foreground: String; let border: String }
 struct MacPresentation: Decodable, Identifiable { let id: UUID; let badge: MacBadge; let windows: [MacQuota]; let authenticationFailed: Bool; let error: String?; let reset: String }
 struct MacProgress: Decodable { let percent: Int; let message: String; let notice: String? }
+struct MacReply: Decodable, Sendable { var content: String?; var preview: String? }
 
 enum MacTime {
     static func date(_ text: String?) -> Date? {
