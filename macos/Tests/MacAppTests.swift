@@ -25,6 +25,9 @@ import Testing
     #expect(state.accounts[0].usage?.resetCards?.first?.id == "first")
     #expect(state.settings.quotaRefreshIntervalMinutes == 1)
     #expect(MacTime.window(3024000) == "5 周")
+    #expect(MacTime.window(2592000) == "5 周")
+    #expect(MacTime.window(604800) == "7 天")
+    #expect(MacTime.window(18000) == "5 小时")
     #expect(MacTime.date("2026-12-04T12:01:00.1234567+00:00") != nil)
     #expect(MacTime.remaining("2026-12-04T12:01:00Z", now: MacTime.date("2026-12-04T12:00:00Z")!) == "剩余 1 分钟")
 }

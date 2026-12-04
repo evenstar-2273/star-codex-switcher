@@ -333,13 +333,18 @@ private struct CancellationFixture {
     let client: ControlledLoginClient
     let model: AccountController
 
-    init(client: ControlledLoginClient, fileManager: FileManager & Sendable = CancellationFileManager()) throws {
+    init(client: ControlledLoginClient, fileManager: FileManager = FileManager()) throws {
         root = FileManager.default.temporaryDirectory.appendingPathComponent("switcher-cancel-test-\(UUID())")
         let active = root.appendingPathComponent("active")
         try FileManager.default.createDirectory(at: active, withIntermediateDirectories: true)
         activeAuth = active.appendingPathComponent("auth.json")
         try activeBytes.write(to: activeAuth)
-        store = AccountStore(baseURL: root.appendingPathComponent("store"), activeHomeURL: active, fileManager: fileManager)
+        // Only this test fixture shares its injected manager with the store actor.
+        // RefusingTemporaryDeletion protects all mutable state with NSLock and no
+        // delegate is installed. Apple's SDK explicitly forbids FileManager's
+        // Sendable conformance, including subclass conformances.
+        nonisolated(unsafe) let sharedTestManager = fileManager
+        store = AccountStore(baseURL: root.appendingPathComponent("store"), activeHomeURL: active, fileManager: sharedTestManager)
         self.client = client
         model = AccountController(store: store, codex: client,
             switchService: SwitchService(desktop: CancellationDesktop(), store: store, codex: client))
@@ -347,10 +352,6 @@ private struct CancellationFixture {
 
     func clean() { try? FileManager.default.removeItem(at: root) }
 }
-
-// No delegate or mutable state; keep the test fixture's thread-safety contract
-// when Apple's SDK does not mark the base FileManager class as Sendable.
-private final class CancellationFileManager: FileManager, @unchecked Sendable {}
 
 private actor ControlledLoginClient: AccountClient {
     private let cooperative: Bool
@@ -411,7 +412,7 @@ private actor ControlledLoginClient: AccountClient {
     func consumeResetCredit(profileHome: URL, creditID: String, idempotencyKey: String) async throws -> ResetCreditOutcome { .noCredit }
 }
 
-private final class RefusingTemporaryDeletion: FileManager, @unchecked Sendable {
+private final class RefusingTemporaryDeletion: FileManager {
     private let lock = NSLock()
     private var denied: URL?
     func rejectRemoval(of path: URL) { lock.lock(); denied = path; lock.unlock() }

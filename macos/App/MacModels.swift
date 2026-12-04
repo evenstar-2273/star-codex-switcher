@@ -53,5 +53,10 @@ enum MacTime {
         if minutes >= 60 { return "剩余 \(minutes / 60) 小时 \(minutes % 60) 分钟" }
         return "剩余 \(minutes) 分钟"
     }
-    static func window(_ seconds: Int) -> String { seconds < 86400 ? "\(seconds / 3600) 小时" : seconds % 604800 == 0 && seconds > 604800 ? "\(seconds / 604800) 周" : "\(seconds / 86400) 天" }
+    static func window(_ seconds: Int) -> String {
+        if seconds == 604800 { return "7 天" }
+        let (unit, label) = seconds >= 604800 ? (604800, "周")
+            : seconds >= 86400 ? (86400, "天") : seconds >= 3600 ? (3600, "小时") : (60, "分钟")
+        return "\(1 + (max(1, seconds) - 1) / unit) \(label)"
+    }
 }
