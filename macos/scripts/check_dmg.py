@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Verify the mounted delivery image and the copied application, including paths with spaces."""
 import argparse
+import os
 from pathlib import Path
 import plistlib
 import subprocess
 import tempfile
+import time
 from validate_bundle import validate
 
 parser = argparse.ArgumentParser(description=__doc__)
@@ -12,7 +14,20 @@ parser.add_argument("--arch", choices=["arm64", "x64"], required=True)
 args = parser.parse_args()
 root = Path(__file__).resolve().parents[2]
 package = Path((root / f"macos/artifacts/latest-{args.arch}.txt").read_text().strip())
-mounted = plistlib.loads(subprocess.check_output(["hdiutil", "attach", "-readonly", "-nobrowse", "-plist", str(package)]))
+subprocess.run(["hdiutil", "verify", str(package)], check=True)
+# DiskImages can briefly reject a new image while the CI host releases a device.
+# Retry only explicit resource-busy failures, never corrupt/invalid images.
+for attempt in range(5):
+    attached = subprocess.run(["hdiutil", "attach", "-readonly", "-nobrowse", "-plist", str(package)],
+                              capture_output=True, env={**os.environ, "LC_ALL": "C"})
+    if attached.returncode == 0:
+        break
+    diagnostic = attached.stderr.decode("utf-8", errors="replace")
+    if attempt == 4 or not any(message in diagnostic for message in ("Resource temporarily unavailable", "Resource busy")):
+        raise RuntimeError("DMG mount failed: " + diagnostic)
+    print(f"DiskImages temporarily busy; retry {attempt + 1}/4", flush=True)
+    time.sleep(2 * (attempt + 1))
+mounted = plistlib.loads(attached.stdout)
 mounts = [entry for entry in mounted["system-entities"] if "mount-point" in entry]
 assert len(mounts) == 1
 volume = Path(mounts[0]["mount-point"])

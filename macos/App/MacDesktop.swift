@@ -7,10 +7,12 @@ struct MacFailure: LocalizedError { let message: String; var errorDescription: S
 @MainActor
 enum MacDesktop {
     private struct Entry: Sendable { let pid: Int32; let parent: Int32; let started: String; let command: String }
-    private static func valid(_ url: URL) -> Bool {
-        guard let bundle = Bundle(url: url), let id = bundle.bundleIdentifier else { return false }
+    private static var closedApplication: URL?
+    static func valid(_ url: URL) -> Bool {
+        guard url.pathExtension == "app", let bundle = Bundle(url: url), let id = bundle.bundleIdentifier,
+              let executable = bundle.executableURL, FileManager.default.isExecutableFile(atPath: executable.path) else { return false }
         if id == "com.openai.codex" { return true }
-        return id.hasPrefix("com.openai.") && FileManager.default.fileExists(atPath: url.appendingPathComponent("Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex").path)
+        return id.hasPrefix("com.openai.") && MacProcessIdentity.bundledExecutables(url.path).contains { FileManager.default.isExecutableFile(atPath: $0) }
     }
     private static var running: [NSRunningApplication] { NSWorkspace.shared.runningApplications.filter { $0.bundleURL.map(valid) == true } }
     private static func targets() throws -> [NSRunningApplication] {
@@ -21,8 +23,11 @@ enum MacDesktop {
         }
     }
     private static func installed() throws -> URL {
-        let candidates = [NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.openai.codex"),
-            URL(fileURLWithPath: "/Applications/Codex.app"), URL(fileURLWithPath: "/Applications/ChatGPT.app")]
+        let configured = UserDefaults.standard.string(forKey: "codexApplicationPath").map { URL(fileURLWithPath: $0) }
+        let userApplications = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications")
+        let candidates = [configured, closedApplication, NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.openai.codex"),
+            URL(fileURLWithPath: "/Applications/Codex.app"), URL(fileURLWithPath: "/Applications/ChatGPT.app"),
+            userApplications.appendingPathComponent("Codex.app"), userApplications.appendingPathComponent("ChatGPT.app")]
         guard let url = candidates.compactMap({ $0 }).first(where: valid) else { throw MacFailure(message: "找不到 Codex 桌面应用，请先安装。账号管理和浏览器授权仍可使用。") }
         return url
     }
@@ -42,6 +47,7 @@ enum MacDesktop {
     }
     static func close() async throws {
         let apps = try targets(); let roots = Set(apps.map(\.processIdentifier)); let paths = apps.compactMap(\.bundleURL).map(\.path)
+        closedApplication = apps.first?.bundleURL
         let before = try await snapshot(); var descendants = roots
         var changed = true
         while changed { changed = false; for row in before where descendants.contains(row.parent) && !descendants.contains(row.pid) { descendants.insert(row.pid); changed = true } }

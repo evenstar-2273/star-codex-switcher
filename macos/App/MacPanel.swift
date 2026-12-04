@@ -142,6 +142,18 @@ struct MacPanel: View {
             Picker("外观", selection: $model.theme) { Text("跟随系统").tag("system"); Text("浅色").tag("light"); Text("深色").tag("dark") }.onChange(of: model.theme) { _, _ in model.saveAppearance() }
             Picker("主题色", selection: $model.accent) { Text("紫色").tag("purple"); Text("蓝色").tag("blue"); Text("青色").tag("teal"); Text("橙色").tag("orange") }.onChange(of: model.accent) { _, _ in model.saveAppearance() }
             Divider()
+            Text("Codex 桌面应用").font(.headline)
+            Text(UserDefaults.standard.string(forKey: "codexApplicationPath") ?? "自动查找系统或当前用户的 Applications 目录").font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+            HStack {
+                Button("选择应用…") {
+                    let picker = NSOpenPanel(); picker.allowedContentTypes = [.applicationBundle]; picker.allowsMultipleSelection = false
+                    guard picker.runModal() == .OK, let url = picker.url else { return }
+                    guard MacDesktop.valid(url) else { message = "请选择包含 Codex 桌面入口的官方应用，不能选择命令行程序。"; return }
+                    UserDefaults.standard.set(url.path, forKey: "codexApplicationPath"); message = "已保存桌面应用位置。"
+                }
+                Button("自动查找") { UserDefaults.standard.removeObject(forKey: "codexApplicationPath"); message = "已恢复自动查找桌面应用。" }
+            }.disabled(model.foreground)
+            Divider()
             Text("额度定时刷新").font(.headline)
             HStack {
                 Picker("刷新间隔", selection: $interval) { Text("禁用").tag(0); ForEach([2, 5, 10, 15], id: \.self) { Text("\($0) 分钟").tag($0) }; Text("自定义").tag(-1) }

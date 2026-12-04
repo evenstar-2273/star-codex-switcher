@@ -7,7 +7,7 @@
 - 目标系统：macOS 15 或更新版本；.NET 10 当前支持的 macOS 范围以微软清单为准。`Info.plist` 和 Swift 部署目标同步设置最低版本，不宣称支持未经验证的旧系统。
 - ARM64 在 Apple Silicon 主机构建，x64 在 Intel 主机构建；不通过 Rosetta 代替原生验证。每个 Mach-O（包括依赖）都检查并保留目标芯片的一份代码。
 - 用户无需安装 .NET SDK、Swift 工具链或 Codex CLI；包内提供运行组件。浏览器授权、导入和本地账号管理不要求安装 Codex Desktop。实际切号和启动仍需要官方桌面应用。
-- 当前开发电脑为 Windows，尚无可用 Mac；本地已验证共享 C# 业务，但不代表 Mac 的 Swift 编译、DMG 安装、钥匙串和桌面流程已通过。
+- 当前开发电脑为 Windows，用户尚无可用 Mac；Mac 编译、钥匙串、原生入口和 DMG 安装由 GitHub 原生 macOS runner 验证。每次结果以[验证分支的 Actions](https://github.com/evenstar-2273/star-codex-switcher/actions/workflows/macos-validation.yml?query=branch%3Acodex%2Fmacos-validation)为准；CI 测试使用独立临时目录及合成凭据，不代表真实账号和用户机器上的交互已验收。
 - 用户已授权提交和推送到独立验证分支，仅运行 CI；不合并主分支，不创建 Release、不修改 Windows 更新清单、不上传服务器。
 
 ## 与 Cockpit 对照
@@ -17,8 +17,9 @@
 | 功能 | 本项目实现 |
 | --- | --- |
 | 两种芯片安装 | 两个原生构建任务、独立 DMG、`.app` 拖入 Applications；保留统一 bundle ID 以覆盖安装 |
-| 运行组件 | Swift 原生入口；独立 helper app 内带 .NET 运行时、C# 业务桥和 Swift Host；无需用户安装开发环境 |
+| 运行组件 | Swift 原生入口；独立 helper app 内带自包含单文件 .NET 后端和 Swift Host；托管程序集嵌入后端，当前运行时的原生组件静态链接，避免散放 DLL 影响 Mac 签名；无需用户安装开发环境 |
 | 切号与启动 | 按 `CODEX_HOME` 区分实例，关闭 UI 前记录所属 app-server；等待退出并核对进程身份，保留独立 CLI；通过 NSWorkspace 启动安装的官方应用 |
+| 桌面应用发现 | 保留刚关闭实例的应用路径，支持系统及当前用户 Applications 目录、LaunchServices 和设置内手动选择；校验真实 `.app` 入口，不能误选命令行程序 |
 | 登录存储 | 默认 `auth.json`，根据配置支持 Mac Keychain / auto；服务名 `Codex Auth`，账号键为规范化目录 SHA-256 的前 16 位；两层业务调用同一 Swift Security 实现 |
 | 授权与重新授权 | 共用浏览器 OAuth、取消、同账号更新、令牌续期协调；不启动 Codex CLI 来添加账号 |
 | 额度、套餐和重置卡 | 共用额度窗口、Free/订阅判断、错误分类、最早到期选择、自动重置；后台刷新不锁整个界面 |
@@ -32,7 +33,7 @@
 
 ## 本机构建
 
-需要 Xcode 命令行工具、Swift 6.2 或更新版本、.NET 10 SDK、Python 3，以及下载 NuGet/Sparkle 的网络。第一次 Swift 构建锁定 Sparkle 2.9.6；未使用旧项目保留的发布密钥。
+需要 Xcode 命令行工具、Swift 6.2 或更新版本、.NET 10 SDK、Python 3，以及下载 NuGet/Sparkle 的网络。`global.json` 固定使用稳定的 .NET 10 工具链，防止 runner 预装的新主版本意外改变打包结果。第一次 Swift 构建锁定 Sparkle 2.9.6；未使用旧项目保留的发布密钥。
 
 ```sh
 # 在 Apple Silicon 主机上
@@ -55,7 +56,7 @@ python3 macos/scripts/build.py --arch x64
 3. Mac 专项检查 0700/0600 权限、配置目录别名、内部符号链接拒绝、空目录首次运行、SQLite 会话可见性与失败恢复、压缩对话内容保持不变。
 4. 临时独立目录对应的钥匙串条目进行读写、更新与删除；不访问真实登录条目。测试后删除仅属于该测试的条目。
 5. 构建 DMG，逐个检查二进制架构与动态库依赖；校验内外层签名、图标和运行组件。
-6. 移除 SDK 环境变量，在空账号目录启动真实 backend 和原生窗口，确认无 Codex CLI 时正常进入，并验证退出后无遗留账号后台进程。
+6. 移除 SDK 搜索路径，并把 .NET 运行时查找位置指向空目录，在空账号目录启动真实 backend 和原生窗口，确认无 Codex CLI 时正常进入，并验证退出后无遗留账号后台进程。
 7. 挂载 DMG，检查 Applications 入口；复制到含中文和空格的目录运行，再覆盖复制检查签名。用户数据在应用包外，覆盖安装不替换数据目录。
 8. 仅保留 Actions 的验证包，不修改任何 GitHub Release 或 Windows 更新入口。
 

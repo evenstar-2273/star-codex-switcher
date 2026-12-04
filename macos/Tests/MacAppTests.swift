@@ -2,6 +2,23 @@ import Foundation
 import Testing
 @testable import StarCodexSwitcher
 
+@MainActor @Test func desktopSelectionRequiresAnExecutableAppNotCLI() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("star-desktop-entry-" + UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let app = root.appendingPathComponent("中文 Codex.app")
+    let executable = app.appendingPathComponent("Contents/MacOS/Codex")
+    try FileManager.default.createDirectory(at: executable.deletingLastPathComponent(), withIntermediateDirectories: true)
+    let metadata = ["CFBundleIdentifier": "com.openai.codex", "CFBundleExecutable": "Codex", "CFBundlePackageType": "APPL"]
+    try PropertyListSerialization.data(fromPropertyList: metadata, format: .xml, options: 0).write(to: app.appendingPathComponent("Contents/Info.plist"))
+    try Data("fixture, never executed".utf8).write(to: executable)
+    try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: executable.path)
+    #expect(!MacDesktop.valid(app))
+    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
+    #expect(MacDesktop.valid(app))
+    #expect(!MacDesktop.valid(executable))
+    #expect(!MacDesktop.valid(root.appendingPathComponent("missing.app")))
+}
+
 @Test func onlyDirectBundledAppServersAreEligibleForShutdown() {
     let bundle = "/Applications/中文 Codex.app"
     for executable in MacProcessIdentity.bundledExecutables(bundle) {
