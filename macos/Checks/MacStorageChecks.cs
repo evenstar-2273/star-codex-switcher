@@ -10,8 +10,8 @@ internal static class MacStorageChecks
         if (!OperatingSystem.IsMacOS()) return 1;
         var root = SecureFiles.ResolveStorageRoot(Path.Combine(Path.GetTempPath(), "star-mac-check-中文 空格-" + Guid.NewGuid().ToString("N")));
         var count = 0;
-        void Check(bool ok, string label) { if (!ok) throw new Exception(label); count++; }
-        void Rejected(Action action) { try { action(); } catch (IOException) { count++; return; } throw new Exception("Unsafe path was accepted"); }
+        void Check(bool ok, string label) { if (!ok) throw new Exception(label); count++; Console.WriteLine("Mac storage: " + label); }
+        void Rejected(Action action) { try { action(); } catch (IOException) { count++; return; } throw new Exception("Unsafe path was accepted at check " + (count + 1)); }
         SecureFiles.CreatePrivateDirectory(root);
         try {
             var store = Path.Combine(root, "store"); SecureFiles.CreatePrivateDirectory(store);
@@ -56,7 +56,14 @@ internal static class MacStorageChecks
             Check(ProjectAccountState.PathKey("/Users/fixture/Work") != ProjectAccountState.PathKey("/Users/fixture/work"), "Case-sensitive paths must not be merged");
             Console.WriteLine($"PASS: {count} macOS private-storage, fresh-install, SQLite and conversation preservation checks.");
             return 0;
-        } finally { SecureFiles.DeleteOwnedDirectory(Path.GetDirectoryName(root)!, root); }
+        } catch (Exception ex) {
+            Console.Error.WriteLine($"Mac storage failed after {count} assertions: {ex}"); throw;
+        } finally {
+            // Remove only these test-created links, never their destinations.
+            foreach (var link in new[] { Path.Combine(root, "alias"), Path.Combine(root, "store", "external") })
+                if (new FileInfo(link).LinkTarget != null) File.Delete(link);
+            SecureFiles.DeleteOwnedDirectory(Path.GetDirectoryName(root)!, root);
+        }
     }
     private static ProfileSqlite Open(string path) => new(path, true, default, Stopwatch.StartNew(), TimeSpan.FromSeconds(10));
     private static LoginCredential Identity()
