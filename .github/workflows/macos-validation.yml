@@ -38,10 +38,18 @@ jobs:
           swift --version
           dotnet --info
       - name: Check shared storage, authorization and native model
+        timeout-minutes: 6
+        run: |
+          swift test --filter macPhysicalStoragePathsAcceptSystemAliasesButRejectInternalLinks
+          swift test --skip-build
+      - name: Check isolated native Keychain round trip
+        timeout-minutes: 2
         env:
           STAR_MAC_KEYCHAIN_TEST: '1'
+        run: swift test --skip-build --filter isolatedMacKeychainRoundTrip
+      - name: Check shared account behavior and Mac storage
+        timeout-minutes: 5
         run: |
-          swift test
           dotnet run --project macos/Checks -c Release -- portable
           dotnet run --project macos/Checks -c Release
       - name: Compile independent native DMG and inspect bundled runtime

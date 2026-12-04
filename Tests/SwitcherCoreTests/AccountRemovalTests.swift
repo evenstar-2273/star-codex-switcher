@@ -304,7 +304,7 @@ private final class RefusingProfileRemoval: FileManager, @unchecked Sendable {
     private let blocked: URL
     init(blocked: URL) { self.blocked = blocked; super.init() }
     override func removeItem(at URL: URL) throws {
-        if URL == blocked { throw CocoaError(.fileWriteNoPermission) }
+        if URL.resolvingSymlinksInPath() == blocked.resolvingSymlinksInPath() { throw CocoaError(.fileWriteNoPermission) }
         try super.removeItem(at: URL)
     }
 }

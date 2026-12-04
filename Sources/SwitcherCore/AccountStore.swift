@@ -59,6 +59,9 @@ public actor AccountStore: AccountStoring {
             #if os(Windows)
             self.baseURL = baseURL
             self.legacyBaseURL = legacyBaseURL
+            #elseif os(macOS)
+            self.baseURL = MacStoragePaths.root(baseURL)
+            self.legacyBaseURL = legacyBaseURL.map(MacStoragePaths.root)
             #else
             self.baseURL = baseURL.standardizedFileURL.resolvingSymlinksInPath()
             self.legacyBaseURL = legacyBaseURL?.standardizedFileURL.resolvingSymlinksInPath()
@@ -78,6 +81,8 @@ public actor AccountStore: AccountStoring {
             ?? fileManager.homeDirectoryForCurrentUser.appending(path: ".codex", directoryHint: .isDirectory)
         #if os(Windows)
         self.activeHomeURL = selectedHome
+        #elseif os(macOS)
+        self.activeHomeURL = MacStoragePaths.root(selectedHome)
         #else
         self.activeHomeURL = selectedHome.standardizedFileURL.resolvingSymlinksInPath()
         #endif
@@ -601,13 +606,13 @@ public actor AccountStore: AccountStoring {
         let error = switcher_check_path(path.path)
         guard error == 0 else { throw windowsError(error) }
         #else
-        var current = path.standardizedFileURL
-        while current.path != "/" {
-            let attributes = try? fileManager.attributesOfItem(atPath: current.path)
+        var current = path.path
+        while current != "/" && !current.isEmpty {
+            let attributes = try? fileManager.attributesOfItem(atPath: current)
             if attributes?[.type] as? FileAttributeType == .typeSymbolicLink {
                 throw CocoaError(.fileReadNoPermission)
             }
-            current.deleteLastPathComponent()
+            current = (current as NSString).deletingLastPathComponent
         }
         #endif
     }

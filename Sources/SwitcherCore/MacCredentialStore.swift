@@ -12,7 +12,7 @@ public enum MacCredentialStore {
         public var errorDescription: String? { message }
     }
     public static func mode(_ home: URL) throws -> Mode {
-        let path = home.appendingPathComponent("config.toml")
+        let path = MacStoragePaths.root(home).appendingPathComponent("config.toml")
         try rejectLinks(path)
         guard FileManager.default.fileExists(atPath: path.path) else { return .file }
         let bytes = try Data(contentsOf: path)
@@ -40,13 +40,14 @@ public enum MacCredentialStore {
         }
     }
     public static func accountKey(_ home: URL) -> String {
-        let path = home.standardizedFileURL.resolvingSymlinksInPath().path
+        let path = MacStoragePaths.root(home).path
         return "cli|" + String(SHA256.hash(data: Data(path.utf8)).map { String(format: "%02x", $0) }.joined().prefix(16))
     }
     private static func query(_ home: URL) -> [String: Any] {
         [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "Codex Auth", kSecAttrAccount as String: accountKey(home)]
     }
     public static func read(_ home: URL) throws -> Data? {
+        let home = MacStoragePaths.root(home)
         try rejectLinks(home)
         let storage = try mode(home)
         guard storage == .keyring || storage == .auto else { throw failure("凭据存储配置已改变，请重试。") }
@@ -67,6 +68,7 @@ public enum MacCredentialStore {
         return bytes
     }
     public static func write(_ bytes: Data, home: URL) throws {
+        let home = MacStoragePaths.root(home)
         try rejectLinks(home)
         guard try handles(home), bytes.count <= 1024 * 1024 else { throw failure("无法保存登录凭据。") }
         _ = try JSONSerialization.jsonObject(with: bytes)
@@ -79,6 +81,7 @@ public enum MacCredentialStore {
         guard status == errSecSuccess else { throw keychainFailure(status) }
     }
     public static func remove(_ home: URL) throws {
+        let home = MacStoragePaths.root(home)
         try rejectLinks(home)
         guard try handles(home) else { throw failure("凭据存储配置已改变，请重试。") }
         let status = SecItemDelete(query(home) as CFDictionary)
@@ -93,11 +96,11 @@ public enum MacCredentialStore {
     }
     private static func failure(_ message: String) -> Failure { Failure(message: message) }
     private static func rejectLinks(_ url: URL) throws {
-        var path = url.standardizedFileURL
-        while path.path != "/" {
-            let attributes = try? FileManager.default.attributesOfItem(atPath: path.path)
+        var path = url.path
+        while path != "/" && !path.isEmpty {
+            let attributes = try? FileManager.default.attributesOfItem(atPath: path)
             if attributes?[.type] as? FileAttributeType == .typeSymbolicLink { throw failure("账号目录内部不能使用符号链接。") }
-            path.deleteLastPathComponent()
+            path = (path as NSString).deletingLastPathComponent
         }
     }
     public static func bridge() {

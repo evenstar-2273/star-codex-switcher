@@ -4,6 +4,22 @@ import CryptoKit
 import Testing
 @testable import SwitcherCore
 
+@Test func macPhysicalStoragePathsAcceptSystemAliasesButRejectInternalLinks() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("star-physical-path-" + UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let base = root.appendingPathComponent("accounts")
+    let store = AccountStore(baseURL: base, activeHomeURL: root.appendingPathComponent("codex"))
+    #expect(try await store.loadRegistry().accounts.isEmpty)
+    let physical = MacStoragePaths.root(base)
+    #expect(physical.path.hasPrefix("/private/var/") || !root.path.hasPrefix("/var/"))
+    let outside = root.appendingPathComponent("outside.json")
+    let bytes = Data("PRESERVE".utf8)
+    try bytes.write(to: outside)
+    try FileManager.default.createSymbolicLink(at: physical.appendingPathComponent("settings.json"), withDestinationURL: outside)
+    await #expect(throws: (any Error).self) { try await store.loadSettings() }
+    #expect(try Data(contentsOf: outside) == bytes)
+}
+
 @Test func macStorageSelectionMatchesOfficialConfig() throws {
     #expect(try MacCredentialStore.parseMode("") == .file)
     #expect(try MacCredentialStore.parseMode("cli_auth_credentials_store = 'keyring' # comment") == .keyring)
