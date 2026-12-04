@@ -20,7 +20,8 @@ public enum MacCredentialStore {
         return try parseMode(text)
     }
     public static func parseMode(_ text: String) throws -> Mode {
-        for raw in text.components(separatedBy: .newlines) {
+        let content = text.first == "\u{FEFF}" ? String(text.dropFirst()) : text
+        for raw in content.components(separatedBy: .newlines) {
             let line = raw.trimmingCharacters(in: .whitespaces)
             if line.hasPrefix("[") { break }
             guard line.range(of: "^cli_auth_credentials_store\\s*=", options: .regularExpression) != nil else { continue }

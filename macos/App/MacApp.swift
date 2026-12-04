@@ -25,7 +25,9 @@ struct StarMacApp: App {
                 .preferredColorScheme(model.theme == "dark" ? .dark : model.theme == "light" ? .light : nil)
                 .onAppear { delegate.model = model; model.start() }
         }.defaultSize(width: 1060, height: 740)
-        MenuBarExtra("Star Codex Switcher", systemImage: "arrow.triangle.2.circlepath") { MacTray(model: model) }
+        MenuBarExtra { MacTray(model: model) } label: {
+            HStack { Image(systemName: "arrow.triangle.2.circlepath"); if model.state.settings.showsMenuBarPercentage, let percent = model.trayPercent { Text("\(percent)%").monospacedDigit() } }
+        }
     }
 }
 

@@ -333,7 +333,7 @@ private struct CancellationFixture {
     let client: ControlledLoginClient
     let model: AccountController
 
-    init(client: ControlledLoginClient, fileManager: FileManager = .default) throws {
+    init(client: ControlledLoginClient, fileManager: FileManager & Sendable = CancellationFileManager()) throws {
         root = FileManager.default.temporaryDirectory.appendingPathComponent("switcher-cancel-test-\(UUID())")
         let active = root.appendingPathComponent("active")
         try FileManager.default.createDirectory(at: active, withIntermediateDirectories: true)
@@ -347,6 +347,10 @@ private struct CancellationFixture {
 
     func clean() { try? FileManager.default.removeItem(at: root) }
 }
+
+// No delegate or mutable state; keep the test fixture's thread-safety contract
+// when Apple's SDK does not mark the base FileManager class as Sendable.
+private final class CancellationFileManager: FileManager, @unchecked Sendable {}
 
 private actor ControlledLoginClient: AccountClient {
     private let cooperative: Bool

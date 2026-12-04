@@ -16,7 +16,7 @@ internal static class Program
     private static GuardedAccountClient? client;
     private static readonly TaskCompletionSource Initialized = new();
     private static readonly TaskCompletionSource Closed = new();
-    private static readonly HashSet<string> Commands = new(["refresh", "refreshQuiet", "add", "cancelAdd", "register", "switch", "restart", "remove", "resetQuota", "dismissError", "quotaRefreshInterval", "autoReset", "fiveHour", "language"]);
+    private static readonly HashSet<string> Commands = new(["refresh", "refreshQuiet", "add", "cancelAdd", "register", "switch", "restart", "remove", "resetQuota", "dismissError", "quotaRefreshInterval", "autoReset", "fiveHour", "language", "percentage", "statusBarUsageWindow"]);
 
     public static int Main(string[] args)
     {

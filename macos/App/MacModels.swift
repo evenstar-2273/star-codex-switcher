@@ -10,7 +10,21 @@ struct MacAccount: Decodable, Identifiable {
     let subscription: MacSubscription?; let planType: String?; let subscriptionStatus: String
     var id: UUID { profile.id }
 }
-struct MacPreferences: Decodable { var autoResetEnabled = false; var quotaRefreshIntervalMinutes = 5 }
+struct MacPreferences: Decodable {
+    var autoResetEnabled = false
+    var quotaRefreshIntervalMinutes = 5
+    var showsMenuBarPercentage = true
+    var statusBarUsageWindow = "fiveHour"
+    init() {}
+    private enum CodingKeys: String, CodingKey { case autoResetEnabled, quotaRefreshIntervalMinutes, showsMenuBarPercentage, statusBarUsageWindow }
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        autoResetEnabled = try values.decodeIfPresent(Bool.self, forKey: .autoResetEnabled) ?? false
+        quotaRefreshIntervalMinutes = try values.decodeIfPresent(Int.self, forKey: .quotaRefreshIntervalMinutes) ?? 5
+        showsMenuBarPercentage = try values.decodeIfPresent(Bool.self, forKey: .showsMenuBarPercentage) ?? true
+        statusBarUsageWindow = try values.decodeIfPresent(String.self, forKey: .statusBarUsageWindow) ?? "fiveHour"
+    }
+}
 struct MacSnapshot: Decodable {
     var accounts: [MacAccount] = []; var activeAccountID: UUID?; var settings = MacPreferences()
     var isMutating = false; var isAddingAccount = false; var activeIdentityConfirmed = true; var error: String?

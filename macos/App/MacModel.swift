@@ -26,6 +26,11 @@ final class MacModel: ObservableObject {
     private var progressDismissal: Task<Void, Never>?
     private var updaterObservation: AnyCancellable?
     var foreground: Bool { state.isMutating || state.isAddingAccount || updater.isInstalling }
+    var trayPercent: Int? {
+        guard let id = state.activeAccountID, let windows = presentation[id]?.windows else { return nil }
+        let seconds = state.settings.statusBarUsageWindow == "weekly" ? 604800 : 18000
+        return windows.first(where: { $0.seconds == seconds })?.remainingPercent ?? windows.first?.remainingPercent
+    }
     var accounts: [MacAccount] {
         let indices = Dictionary(order.enumerated().map { ($0.element, $0.offset) }, uniquingKeysWith: { first, _ in first })
         return state.accounts.sorted { a, b in

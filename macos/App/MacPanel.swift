@@ -12,6 +12,7 @@ struct MacPanel: View {
     @State private var format = "Star"
     @State private var content = ""
     @State private var preview = ""
+    @State private var reveal = false
     @State private var message = ""
     @State private var busy = false
     @State private var interval = 5
@@ -94,7 +95,8 @@ struct MacPanel: View {
         VStack(alignment: .leading, spacing: 14) {
             Picker("导出格式", selection: $format) { Text("Star Codex Switcher").tag("Star"); Text("auth.json").tag("AuthJson"); Text("sub2api").tag("Sub2api"); Text("CPA").tag("Cpa") }.onChange(of: format) { _, _ in loadExport() }.disabled(busy)
             Text("预览隐藏凭据；复制和下载会包含完整账号凭据。").font(.caption).foregroundStyle(.secondary)
-            ScrollView { Text(preview).font(.system(.caption, design: .monospaced)).frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled) }.frame(height: 230)
+            Toggle("显示完整凭据", isOn: $reveal)
+            ScrollView { Text(reveal ? content : preview).font(.system(.caption, design: .monospaced)).frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled) }.frame(height: 230)
             HStack {
                 Button("复制") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(content, forType: .string); message = "已复制完整账号数据。" }.disabled(content.isEmpty || busy)
                 Button("下载 JSON") {
@@ -148,6 +150,8 @@ struct MacPanel: View {
             }.onSubmit(saveInterval)
             Text("自定义范围 1–1440 分钟。后台静默刷新；禁用不影响手动刷新和到期前自动使用重置卡。应用驻留菜单栏时仍可刷新，电脑需保持唤醒。").font(.caption).foregroundStyle(.secondary)
             Toggle("到期前自动使用重置卡", isOn: Binding(get: { model.state.settings.autoResetEnabled }, set: { model.run("autoReset", value: $0) })).disabled(model.foreground)
+            Toggle("菜单栏显示剩余百分比", isOn: Binding(get: { model.state.settings.showsMenuBarPercentage }, set: { model.run("percentage", value: $0) }))
+            Picker("菜单栏显示额度", selection: Binding(get: { model.state.settings.statusBarUsageWindow }, set: { model.run("statusBarUsageWindow", text: $0) })) { Text("5 小时").tag("fiveHour"); Text("7 天").tag("weekly") }
             Toggle("登录时启动", isOn: $launchAtLogin).onChange(of: launchAtLogin) { _, enabled in
                 do { if enabled { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }; if SMAppService.mainApp.status == .requiresApproval { SMAppService.openSystemSettingsLoginItems() } }
                 catch { message = "无法修改登录项，请在系统设置的登录项中确认。"; launchAtLogin = SMAppService.mainApp.status == .enabled }
