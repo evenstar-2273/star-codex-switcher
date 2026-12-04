@@ -76,9 +76,10 @@ def validate(app, arch):
     marker = root / "accounts/upgrade-preservation.txt"
     marker.write_text("PRESERVE-USER-DATA")
     app_process = subprocess.Popen([str(contents / "MacOS/StarCodexSwitcher"), "--smoke-test"], env=environment,
-                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
     try:
-        assert app_process.wait(timeout=40) == 0, "Packaged SwiftUI entry point failed"
+        _, diagnostics = app_process.communicate(timeout=40)
+        assert app_process.returncode == 0, "Packaged SwiftUI entry point failed: " + diagnostics[-3000:]
     except subprocess.TimeoutExpired:
         app_process.terminate()
         app_process.wait(timeout=5)

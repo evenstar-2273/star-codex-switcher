@@ -51,6 +51,7 @@ final class MacModel: ObservableObject {
             do { for try await line in output.fileHandleForReading.bytes.lines { self?.receive(line) } }
             catch { self?.error = "账号服务连接中断，请重新打开应用。" }
             guard let self else { return }; ready = false
+            if input != nil && error == nil { error = "账号服务已停止，请重新打开应用。" }
             for continuation in pending.values { continuation.resume(throwing: MacFailure(message: "账号服务已停止，请重新打开应用。")) }; pending.removeAll()
         }
         updater.start()

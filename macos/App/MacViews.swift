@@ -38,6 +38,9 @@ struct MacMainView: View {
                 }.padding(2) }
             }
         }.padding(24).background(Color(nsColor: .windowBackgroundColor))
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            if model.ready && !model.foreground { model.run("refreshQuiet") }
+        }
         .sheet(isPresented: Binding(get: { !panel.isEmpty }, set: { if !$0 { panel = "" } })) {
             MacPanel(model: model, panel: panel, selection: selection) { panel = "" }
         }

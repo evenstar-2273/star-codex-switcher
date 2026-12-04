@@ -90,7 +90,7 @@ def main():
     run("swift", "build", *build_args, "--product", "StarCodexSwitcher")
     binary = Path(run("swift", "build", *build_args, "--show-bin-path", capture=True))
     run("dotnet", "publish", "macos/Bridge/StarSwitcherBridge.csproj", "-c", "Release", "-r", f"osx-{args.arch}",
-        "--self-contained", "true", "-p:PublishSingleFile=false", "-p:DebugType=None", "-o", backend)
+        "--self-contained", "true", "-p:PublishSingleFile=true", "-p:IncludeNativeLibrariesForSelfExtract=false", "-p:DebugType=None", "-o", backend)
     shutil.copy2(binary / "StarCodexSwitcher", executable)
     shutil.copy2(binary / "SwitcherHost", backend / "SwitcherHost")
     sparkle = binary / "Sparkle.framework"
@@ -148,11 +148,22 @@ def main():
     signing = ["--force", "--sign", identity]
     if identity != "-":
         signing += ["--timestamp", "--options", "runtime"]
-    # Sign from the inside out; never mask nested failures with codesign --deep --force.
-    for binary_path in macho_files(app):
-        extra = ["--entitlements", jit] if binary_path.name == "StarSwitcherBridge" else []
-        run("codesign", *signing, *extra, binary_path)
+    # Managed DLLs/config are bundled into the apphost. Native runtime libraries
+    # stay beside it (no first-launch extraction). MacOS contains native code only.
+    if any(path.suffix in [".dll", ".json", ".pdb"] for path in backend.iterdir()):
+        raise RuntimeError("后端仍有未打包的托管组件，停止签名。")
+    # Sign from the inside out; signing a bundle's main executable also signs its
+    # enclosing bundle, so defer these until all nested components are complete.
     nested = sorted((p for p in app.rglob("*") if p.is_dir() and not p.is_symlink() and p.suffix in [".app", ".xpc", ".framework"]), key=lambda p: len(p.parts), reverse=True)
+    bundle_executables = set()
+    for bundle in [*nested, app]:
+        is_framework = bundle.suffix == ".framework"
+        metadata = bundle / ("Resources/Info.plist" if is_framework else "Contents/Info.plist")
+        executable_name = plistlib.loads(metadata.read_bytes())["CFBundleExecutable"]
+        bundle_executables.add((bundle / (executable_name if is_framework else "Contents/MacOS/" + executable_name)).resolve())
+    for binary_path in macho_files(app):
+        if binary_path.resolve() not in bundle_executables:
+            run("codesign", *signing, binary_path)
     for bundle in nested:
         extra = ["--entitlements", jit] if bundle == backend_app else []
         run("codesign", *signing, *extra, bundle)
