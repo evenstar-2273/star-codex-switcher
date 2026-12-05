@@ -59,6 +59,36 @@ internal static class GuardedChecks
                 Require(LoginCredential.Read(Path.Combine(active, "auth.json")).AccountID == "third-party", "Do not overwrite another tool's switch");
             }
             File.WriteAllBytes(Path.Combine(active, "auth.json"), a.Bytes);
+            // Codex may renew its one-use refresh token while it is exiting.
+            // Recovery must retain the credential captured after that exit.
+            var renewedJson = JsonNode.Parse(a.Bytes)!;
+            renewedJson["tokens"]!["access_token"] = "synthetic-renewed-access";
+            renewedJson["tokens"]!["refresh_token"] = "synthetic-renewed-refresh";
+            var renewed = JsonSerializer.SerializeToUtf8Bytes(renewedJson);
+            var authPath = Path.Combine(active, "auth.json");
+            using (var guard = new GuardedSwitch(target, active, new Validator(failOn: 2),
+                new FakeDesktop { OnClose = () => File.WriteAllBytes(authPath, renewed) })) {
+                await guard.CloseAsync(default); File.WriteAllBytes(authPath, b.Bytes);
+                await Throws(() => guard.OpenAsync(default)); guard.RestoreCredential();
+                Require(File.ReadAllBytes(authPath).SequenceEqual(renewed), "Failed launch must restore tokens renewed during Desktop shutdown, not the old refresh token");
+            }
+            File.WriteAllBytes(authPath, a.Bytes);
+            using (var guard = new GuardedSwitch(target, active, new Validator(), new FakeDesktop {
+                OnClose = () => { File.WriteAllBytes(authPath, renewed); throw new IOException("synthetic shutdown failure"); }
+            })) {
+                await Throws(() => guard.CloseAsync(default)); guard.RestoreCredential();
+                Require(File.ReadAllBytes(authPath).SequenceEqual(renewed), "A failed close before handoff must not rewrite live credentials");
+            }
+            foreach (var replacement in new byte[]?[] { null, Credential("another-login").Bytes }) {
+                File.WriteAllBytes(authPath, a.Bytes);
+                using var guard = new GuardedSwitch(target, active, new Validator(), new FakeDesktop {
+                    OnClose = () => { if (replacement == null) File.Delete(authPath); else File.WriteAllBytes(authPath, replacement); }
+                });
+                await Throws(() => guard.CloseAsync(default)); guard.RestoreCredential();
+                Require(replacement == null ? !File.Exists(authPath) : File.ReadAllBytes(authPath).SequenceEqual(replacement),
+                    "Logout or another login during close must remain untouched");
+            }
+            File.WriteAllBytes(authPath, a.Bytes);
             // macOS has an official Keychain adapter; Windows still rejects this mode.
             if (!OperatingSystem.IsMacOS()) {
                 File.WriteAllText(Path.Combine(active, "config.toml"), "cli_auth_credentials_store = 'keyring'\n");
@@ -152,7 +182,8 @@ internal static class GuardedChecks
     }
     private sealed class FakeDesktop : IDesktopOperations {
         public int Closed, Opened;
-        public Task CloseAsync(CancellationToken ct) { Closed++; return Task.CompletedTask; }
+        public Action? OnClose { get; init; }
+        public Task CloseAsync(CancellationToken ct) { Closed++; OnClose?.Invoke(); return Task.CompletedTask; }
         public Task OpenAsync(CancellationToken ct) { Opened++; return Task.CompletedTask; }
     }
     private sealed class Validator(int failOn = -1) : ILoginValidator {

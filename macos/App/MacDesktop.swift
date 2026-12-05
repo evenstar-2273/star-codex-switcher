@@ -47,7 +47,9 @@ enum MacDesktop {
     }
     static func close() async throws {
         let apps = try targets(); let roots = Set(apps.map(\.processIdentifier)); let paths = apps.compactMap(\.bundleURL).map(\.path)
-        closedApplication = apps.first?.bundleURL
+        // Recovery closes once more before restoring credentials. If that call
+        // finds no running UI, retain the custom location captured on first close.
+        if let application = apps.first?.bundleURL { closedApplication = application }
         let before = try await snapshot(); var descendants = roots
         var changed = true
         while changed { changed = false; for row in before where descendants.contains(row.parent) && !descendants.contains(row.pid) { descendants.insert(row.pid); changed = true } }

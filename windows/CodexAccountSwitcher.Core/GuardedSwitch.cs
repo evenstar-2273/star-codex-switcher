@@ -11,6 +11,7 @@ public sealed class GuardedSwitch(string targetHome, string activeHome, ILoginVa
     private byte[]? original;
     private string? originalAccount;
     private string? targetAccount;
+    private bool handoffPrepared;
     private SessionVisibilityRepair? repair;
     public bool CloseAttempted { get; private set; }
     public bool OpenSucceeded { get; private set; }
@@ -35,6 +36,18 @@ public sealed class GuardedSwitch(string targetHome, string activeHome, ILoginVa
         CloseAttempted = true;
         progress?.Invoke(new(30, "正在关闭 Codex 并等待退出…"));
         await desktop.CloseAsync(cancellationToken);
+        // Official Codex can rotate tokens during shutdown. Only the credential
+        // remaining after its processes stop is safe to restore after a failure.
+        var closedCredential = CredentialFiles.Exists(activePath) ? LoginCredential.Read(activePath) : null;
+        var previousCredential = original == null ? null : LoginCredential.Parse(original);
+        if ((previousCredential == null) != (closedCredential == null) ||
+            (previousCredential != null && closedCredential != null &&
+             (!CredentialRefreshPolicy.SameIdentity(previousCredential, closedCredential) ||
+              !string.Equals(previousCredential.Email, closedCredential.Email, StringComparison.OrdinalIgnoreCase))))
+            throw new IOException("Codex 退出期间登录状态已改变，已保留当前状态，请重新确认后切换。");
+        if (original != null) CryptographicOperations.ZeroMemory(original);
+        original = closedCredential?.Bytes;
+        handoffPrepared = true;
         progress?.Invoke(new(44, "正在保存原登录并写入目标凭据…"));
     }
 
@@ -55,7 +68,9 @@ public sealed class GuardedSwitch(string targetHome, string activeHome, ILoginVa
     // Caller must stop the host first, preventing background sync from racing restoration.
     public void RestoreCredential()
     {
-        if (!CloseAttempted) return;
+        // A failed close never reached the credential handoff. Restoring the
+        // earlier snapshot here would overwrite a renewal/logout by Codex.
+        if (!handoffPrepared) return;
         progress?.Invoke(new(90, "切换未完成，正在恢复原登录和显示状态…"));
         var path = Path.Combine(activeHome, "auth.json");
         SecureFiles.RejectLinks(path);

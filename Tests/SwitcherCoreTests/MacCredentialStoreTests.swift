@@ -42,12 +42,30 @@ import Testing
     #expect(try MacCredentialStore.read(home) == nil)
     let first = Data(#"{"tokens":{"access_token":"synthetic-first"}}"#.utf8)
     let second = Data(#"{"tokens":{"access_token":"synthetic-second"}}"#.utf8)
+    let fallback = home.appendingPathComponent("auth.json")
+    try second.write(to: fallback)
     try MacCredentialStore.write(first, home: home)
     #expect(try MacCredentialStore.read(home) == first)
+    #expect(!FileManager.default.fileExists(atPath: fallback.path))
     try MacCredentialStore.write(second, home: home)
     #expect(try MacCredentialStore.read(home) == second)
     #expect(!FileManager.default.fileExists(atPath: home.appendingPathComponent("auth.json").path))
     try MacCredentialStore.remove(home)
     #expect(try MacCredentialStore.read(home) == nil)
+    try Data("cli_auth_credentials_store = 'auto'\n".utf8).write(to: home.appendingPathComponent("config.toml"))
+    try second.write(to: fallback)
+    #expect(try MacCredentialStore.read(home) == second)
+    try MacCredentialStore.write(first, home: home)
+    #expect(try MacCredentialStore.read(home) == first)
+    #expect(!FileManager.default.fileExists(atPath: fallback.path))
+    try MacCredentialStore.remove(home)
+    #expect(try MacCredentialStore.read(home) == nil)
+
+    // A malformed fallback path must never cause recursive deletion.
+    try FileManager.default.createDirectory(at: fallback, withIntermediateDirectories: false)
+    let preserved = fallback.appendingPathComponent("preserve.txt")
+    try Data("PRESERVE".utf8).write(to: preserved)
+    #expect(throws: MacCredentialStore.Failure.self) { try MacCredentialStore.write(first, home: home) }
+    #expect(try Data(contentsOf: preserved) == Data("PRESERVE".utf8))
 }
 #endif

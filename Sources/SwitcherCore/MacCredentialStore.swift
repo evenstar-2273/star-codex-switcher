@@ -2,6 +2,7 @@
 import CryptoKit
 import Foundation
 import Security
+import Darwin
 
 /// Official Codex storage selection, matching Cockpit's file/keyring/auto policy.
 /// Security.framework keeps credentials out of command arguments and logs.
@@ -72,6 +73,7 @@ public enum MacCredentialStore {
         try rejectLinks(home)
         guard try handles(home), bytes.count <= 1024 * 1024 else { throw failure("无法保存登录凭据。") }
         _ = try JSONSerialization.jsonObject(with: bytes)
+        try rejectLinks(home.appendingPathComponent("auth.json"))
         let query = query(home)
         var status = SecItemUpdate(query as CFDictionary, [kSecValueData as String: bytes] as CFDictionary)
         if status == errSecItemNotFound {
@@ -79,6 +81,9 @@ public enum MacCredentialStore {
             status = SecItemAdd(item as CFDictionary, nil)
         }
         guard status == errSecSuccess else { throw keychainFailure(status) }
+        // Match Cockpit/official Codex: once Keychain is authoritative, an old
+        // auth.json must not resurrect the previous login when that item is gone.
+        try removeFallbackFile(home)
     }
     public static func remove(_ home: URL) throws {
         let home = MacStoragePaths.root(home)
@@ -87,8 +92,16 @@ public enum MacCredentialStore {
         let status = SecItemDelete(query(home) as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else { throw keychainFailure(status) }
         if try mode(home) == .auto {
-            let file = home.appendingPathComponent("auth.json"); try rejectLinks(file)
-            if FileManager.default.fileExists(atPath: file.path) { try FileManager.default.removeItem(at: file) }
+            try removeFallbackFile(home)
+        }
+    }
+    private static func removeFallbackFile(_ home: URL) throws {
+        let file = home.appendingPathComponent("auth.json")
+        try rejectLinks(file)
+        // unlink can only remove this file; unlike removeItem it never recursively
+        // removes a directory if auth.json has been replaced with one.
+        if Darwin.unlink(file.path) != 0 && errno != ENOENT {
+            throw failure("无法清理旧登录文件，切换未完成。请检查 Codex 目录权限后重试。")
         }
     }
     private static func keychainFailure(_ status: OSStatus) -> Failure {
