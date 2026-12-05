@@ -1,5 +1,7 @@
 # 发布约束
 
+- 用户已授权发布 Mac 双架构版本。1.0.21 起，每个 Latest 保留 Windows 原有四项资产，并新增两个 Mac 版本 DMG、各自 SHA-256、两个固定名副本 `Star-Codex-Switcher-macos-arm64.dmg` / `Star-Codex-Switcher-macos-x64.dmg`，以及 `macos-installation.txt`，共十一项；此规则覆盖下文“仅四项资产”的旧限制。两个 Mac 架构均须通过构建及安装验证，固定名包须与对应版本包一致，公开后核验三个平台的固定链接。用户选择未公证 DMG 分发，必须随包及在发布说明明确首次打开步骤；不以缺少 Apple 证书阻止已授权的未公证版本发布，不谎称通过 Apple 公证。保留 Windows 更新入口、历史 Release / tag 和源码，后续不再上传服务器。Mac 细节见 `docs/macos-build-validation.md`。
+
 - 后续更新明细统一使用逐条换行的数字序号（1.、2.、3.）；软件更新清单的 notes、更新弹窗内容和 GitHub Release 更新说明保持一致，不再拼成一段或使用无序项目符号。
 
 - 后续 Git 提交信息统一使用中文，标题与正文应说明实际改动及必要的验证结果。

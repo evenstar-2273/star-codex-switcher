@@ -34,6 +34,7 @@ volume = Path(mounts[0]["mount-point"])
 try:
     assert (volume / "Applications").is_symlink()
     assert (volume / "Applications").readlink() == Path("/Applications")
+    assert (volume / "安装说明.txt").read_bytes() == (root / "docs/macos-installation.txt").read_bytes(), "DMG 安装说明缺失或与下载文档不一致"
     source = volume / "Star Codex Switcher.app"
     destination = Path(tempfile.mkdtemp(prefix="star-mac-install-中文 空格-")) / source.name
     subprocess.run(["ditto", str(source), str(destination)], check=True)
@@ -41,6 +42,6 @@ try:
     # A replacement of the .app is the same operation used for a manual upgrade.
     subprocess.run(["ditto", str(source), str(destination)], check=True)
     subprocess.run(["codesign", "--verify", "--deep", "--strict", str(destination)], check=True)
-    print("PASS: mounted DMG, Applications entry, copied app and replacement installation.")
+    print("PASS: mounted DMG, Chinese installation guide, Applications entry, copied app and replacement installation.")
 finally:
     subprocess.run(["hdiutil", "detach", str(volume)], check=True)

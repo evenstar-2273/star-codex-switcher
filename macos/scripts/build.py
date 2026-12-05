@@ -179,6 +179,7 @@ def main():
         run("spctl", "--assess", "--type", "execute", app)
     # Mounted DMG entry point matches Cockpit: drag the .app to Applications.
     (app.parent / "Applications").symlink_to("/Applications", target_is_directory=True)
+    shutil.copy2(ROOT / "docs/macos-installation.txt", app.parent / "安装说明.txt")
     package = work / f"Star-Codex-Switcher-{version}-macos-{args.arch}{'' if args.distribution else '-preview'}.dmg"
     run("hdiutil", "create", "-volname", "Star Codex Switcher", "-srcfolder", app.parent, "-format", "UDZO", package)
     if args.distribution:

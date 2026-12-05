@@ -1,0 +1,45 @@
+Star Codex Switcher
+Mac 安装与首次打开说明
+
+一、选择对应芯片的安装包
+
+需要 macOS 15 或更新版本。
+点击屏幕左上角苹果菜单 → 关于本机，查看芯片或处理器：
+• Apple 芯片（M 系列）：选择文件名带 macos-arm64 的 DMG。
+• Intel 处理器：选择文件名带 macos-x64 的 DMG。
+两个安装包分别提供，不需要同时安装。
+
+二、安装
+
+1. 双击下载的 .dmg 文件。如果下载的是 GitHub Actions 验证包 ZIP，先解压，再打开其中的 DMG。
+2. 将“Star Codex Switcher.app”拖到同一窗口的“Applications（应用程序）”文件夹。
+3. 等待复制完成，推出 DMG，再从“应用程序”打开 Star Codex Switcher。
+4. 无需另外安装 .NET、Swift 或 Codex 命令行程序。要切换并启动 Codex，请先安装官方 Codex 桌面应用。
+
+三、未公证版本的首次打开
+
+当前预览包使用临时签名，未经过 Apple Developer ID 签名和公证。它可以复制安装，但 macOS 可能阻止首次打开。通过 GitHub 发布不会自动完成 Apple 公证。
+
+如果提示“无法验证开发者”或“Apple 无法检查是否包含恶意软件”，请先确认安装包来自本项目且未被修改，再按以下步骤操作：
+
+1. 从“应用程序”尝试打开一次 Star Codex Switcher，关闭系统提示。
+2. 打开“系统设置”→“隐私与安全性”，向下找到安全性区域。
+3. 找到针对 Star Codex Switcher 的提示，点击“仍要打开”。系统可能要求输入本机密码或使用触控 ID。
+4. 在后续确认中点击“打开”。允许后，同一版本通常可以直接打开。
+
+如果没有“仍要打开”，或设备由单位管理，请按系统提示处理，必要时联系设备管理员。
+如果提示“已损坏”或“将损坏你的电脑”，不要直接套用上述步骤。重新从项目下载页获取对应芯片的包；仍然出现时，请反馈 macOS 版本、安装包文件名和提示截图。
+
+Apple 官方说明：
+https://support.apple.com/zh-cn/102445
+
+四、以后升级
+
+1. 退出 Star Codex Switcher。
+2. 下载对应芯片的新 DMG，打开后将应用拖入“应用程序”，选择替换旧版。
+3. 从“应用程序”启动新版。账号和设置保存在应用包之外，正常覆盖安装会保留这些数据，无需先删除数据目录。
+4. 未公证的新版本仍可能需要再次按“首次打开”步骤允许。未配置更新源的预览版使用手动下载覆盖升级。
+
+项目与问题反馈：
+https://github.com/evenstar-2273/star-codex-switcher
+https://github.com/evenstar-2273/star-codex-switcher/issues

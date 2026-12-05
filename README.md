@@ -1,10 +1,10 @@
 # Star Codex Switcher
 
-面向 Windows 的 Codex 账号管理与切换工具。支持账号额度查看、JSON 导入导出和安装版更新，只维护 Codex 场景。
+面向 Windows 与 macOS 的 Codex 账号管理与切换工具。支持账号额度查看、JSON 导入导出，只维护 Codex 场景。
 
-[GitHub 下载最新版](https://github.com/evenstar-2273/star-codex-switcher/releases/latest/download/Star-Codex-Switcher-Setup-x64.exe) · [问题反馈](https://github.com/evenstar-2273/star-codex-switcher/issues) · [更新记录](CHANGELOG.md) · [构建与发布](docs/windows-build-release.md)
+[Windows 下载最新版](https://github.com/evenstar-2273/star-codex-switcher/releases/latest/download/Star-Codex-Switcher-Setup-x64.exe) · [Mac Apple Silicon 下载最新版](https://github.com/evenstar-2273/star-codex-switcher/releases/latest/download/Star-Codex-Switcher-macos-arm64.dmg) · [Mac Intel 下载最新版](https://github.com/evenstar-2273/star-codex-switcher/releases/latest/download/Star-Codex-Switcher-macos-x64.dmg) · [问题反馈](https://github.com/evenstar-2273/star-codex-switcher/issues) · [更新记录](CHANGELOG.md)
 
-应用提供原生 Windows 界面，账号数据保存在本机，切换前检查目标凭据并要求二次确认。
+应用提供原生 Windows 与 Mac 界面，账号数据保存在本机，切换前检查目标凭据并要求二次确认。Mac 安装包目前未经过 Apple 公证，首次打开步骤见 [Mac 安装说明](docs/macos-installation.txt)。
 
 ## 功能
 
@@ -40,6 +40,12 @@
 在设置中选择额度自动刷新间隔。自定义项提供带“分钟”单位的圆角整数输入框和明确的“保存”按钮，显示未保存、保存成功或失败状态；仍支持按回车或移开焦点保存，空值、非整数或超出 1–1440 的值不保存。下拉选择与菜单适配深浅主题。禁用仅停止定时刷新，首次加载、手动刷新和自动重置不受影响。
 
 从 1.0.1 起，窗口标题、快捷方式和安装显示名称统一为 `Star Codex Switcher`，主程序为 `StarCodexSwitcher.exe`。新用户默认安装到 `%LOCALAPPDATA%\Programs\Star Codex Switcher`，也可在安装时选择路径；旧用户升级沿用已有安装位置。需要源码时，在对应 GitHub Release 下载自动提供的 **Source code (zip)** 或 **Source code (tar.gz)**；它们不是安装包。
+
+## Mac 预览版安装
+
+Mac 版提供 Apple Silicon ARM64 和 Intel x64 两种独立 DMG，需要 macOS 15 或更新版本。打开对应芯片的 DMG，将应用拖到“Applications（应用程序）”，复制完成后从应用程序目录启动。
+
+未公证版首次打开可能受到系统拦截。确认来源及文件完整后，按 [Mac 安装说明](docs/macos-installation.txt) 中的步骤在“系统设置 → 隐私与安全性 → 仍要打开”中允许；出现“已损坏”或“将损坏你的电脑”时需另外排查。DMG 中也附带同一份 `安装说明.txt`。当前构建、验证和发布状态见 [Mac 构建说明](docs/macos-build-validation.md)。Mac 预览版目前使用手动下载覆盖升级。
 
 ## 账号数据与导入
 
@@ -82,4 +88,4 @@
 - [界面验证记录与方法](design-qa.md)
 - [S 形双箭头与星标图标资源](docs/branding.md)
 
-源码包括 Windows 原生界面、账号核心、安装脚本及合成检查；发布工作流仅处理 Windows 安装版。
+源码包括 Windows / Mac 原生界面、共享账号核心、安装脚本及合成检查；两个平台分别构建验证，统一发布到 GitHub。
