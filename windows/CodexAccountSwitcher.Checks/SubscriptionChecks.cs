@@ -238,13 +238,14 @@ internal static class SubscriptionChecks
             File.WriteAllBytes(Path.Combine(lateProfile, "auth.json"), credential.Bytes);
             var lateState = state with { Accounts = [state.Accounts[0] with { Profile = state.Accounts[0].Profile with { Id = lateId } }], ActiveAccountID = lateId };
             var oldLookup = new TaskCompletionSource<SubscriptionLookup>(TaskCreationOptions.RunContinuationsAsynchronously); var lookupCalls = 0;
-            var lateReader = new Reader((_, ct) => ++lookupCalls == 1 ? oldLookup.Task.WaitAsync(ct) : Task.FromResult(new SubscriptionLookup("workspace", "pro", freshUntil, "subscriptions")));
+            var newLookup = new TaskCompletionSource<SubscriptionLookup>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var lateReader = new Reader((_, ct) => Interlocked.Increment(ref lookupCalls) == 1 ? oldLookup.Task.WaitAsync(ct) : newLookup.Task.WaitAsync(ct));
             var lateRuntime = new Runtime(lateState);
             await using var lateClient = new GuardedAccountClient(Path.Combine(root, "data"), Path.Combine(root, "active"), () => lateRuntime,
                 new Credits(), (_, _) => Task.FromResult(new Usage(81, Now.AddDays(4), null, null, 2, null, "prolite")), new Validator(), lateReader);
             var sawOldExpired = false;
-            lateClient.Changed += () => { if (lateClient.State.Accounts.FirstOrDefault()?.Subscription?.ActiveUntil < DateTimeOffset.UtcNow) sawOldExpired = true; };
-            await lateClient.InitializeAsync(); await Until(() => lookupCalls == 1);
+            lateClient.Changed += () => { if (lateClient.State.Accounts.FirstOrDefault()?.Subscription?.ActiveUntil < DateTimeOffset.UtcNow) Volatile.Write(ref sawOldExpired, true); };
+            await lateClient.InitializeAsync(); await Until(() => Volatile.Read(ref lookupCalls) == 1);
             Require(!lateClient.State.IsMutating, "The pending scheduled billing lookup remains silent until a manual refresh is requested.");
             Console.WriteLine("Subscription checks: queued refresh after a pending response for replaced credentials.");
             var refresh = lateClient.CommandAsync("refresh", lateId);
@@ -257,8 +258,12 @@ internal static class SubscriptionChecks
             } finally { oldLookup.TrySetResult(new("workspace", "pro", actualPast, "subscriptions")); }
             await refresh.WaitAsync(TimeSpan.FromSeconds(10));
             if (duplicate != null) await duplicate.WaitAsync(TimeSpan.FromSeconds(10));
-            await Until(() => !lateClient.State.IsMutating && lookupCalls == 2);
-            Require(!sawOldExpired && lateClient.State.Accounts[0].Subscription?.ActiveUntil == freshUntil && lateClient.State.Accounts[0].PlanType == "prolite",
+            await Until(() => !lateClient.State.IsMutating && Volatile.Read(ref lookupCalls) == 2);
+            Require(lateClient.State.Accounts[0].Subscription == null && lateClient.State.Accounts[0].SubscriptionStatus == "checking",
+                "Starting the replacement lookup is not its completion; the old expired result must remain hidden while it is pending.");
+            newLookup.SetResult(new("workspace", "pro", freshUntil, "subscriptions"));
+            await Until(() => lateClient.State.Accounts[0].SubscriptionStatus == "verified");
+            Require(!Volatile.Read(ref sawOldExpired) && lateClient.State.Accounts[0].Subscription?.ActiveUntil == freshUntil && lateClient.State.Accounts[0].PlanType == "prolite",
                 "An old in-flight billing result cannot overwrite renewed expiry or incorrectly turn the badge free.");
         } finally { SecureFiles.DeleteOwnedDirectory(Path.GetTempPath(), root); }
     }
