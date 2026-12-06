@@ -133,6 +133,13 @@ jobs:
         run: |
           dotnet run --project windows/CodexAccountSwitcher.UiChecks -c Release -- ./windows/artifacts/ui
           if ($LASTEXITCODE -ne 0) { throw 'WPF checks failed.' }
+      - name: Check installed update rollback faults and data preservation
+        shell: pwsh
+        run: |
+          dotnet build windows/CodexAccountSwitcher.InstallerFixture -c Release
+          if ($LASTEXITCODE -ne 0) { throw 'Installer fixture build failed.' }
+          dotnet run --project windows/CodexAccountSwitcher.InstallerChecks -c Release -- --rollback-faults ./windows/CodexAccountSwitcher.InstallerFixture/bin/Release/net10.0-windows/CodexAccountSwitcher.InstallerFixture.exe ./windows/artifacts/rollback-faults
+          if ($LASTEXITCODE -ne 0) { throw 'Installed rollback fault checks failed.' }
       - name: Package current-user installer
         shell: pwsh
         run: |
@@ -170,4 +177,11 @@ jobs:
         with:
           name: windows-ui-${{ github.sha }}
           path: windows/artifacts/ui/*.png
+          if-no-files-found: ignore
+      - name: Upload installer rollback evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-rollback-${{ github.sha }}
+          path: windows/artifacts/rollback-faults/**/*.txt
           if-no-files-found: ignore

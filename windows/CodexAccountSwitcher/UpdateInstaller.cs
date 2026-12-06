@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Net.Http;
@@ -149,7 +150,8 @@ public static class UpdateInstaller
         SecureFiles.RejectLinks(otherTarget);
         var otherHash = File.Exists(otherTarget) ? Hash(otherTarget) : null;
         if (otherHash != null) { SecureFiles.RejectLinks(otherTarget); File.Copy(otherTarget, Path.Combine(backup, Path.GetFileName(otherTarget)), true); }
-        if (File.Exists(uninstaller)) File.Copy(uninstaller, Path.Combine(backup, "Uninstall.exe"), true);
+        var hadUninstaller = File.Exists(uninstaller);
+        if (hadUninstaller) File.Copy(uninstaller, Path.Combine(backup, "Uninstall.exe"), true);
         using var registry = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(uninstallKey ?? Distribution.UninstallKey, writable: true);
         var registrationSnapshot = new InstalledRegistrationSnapshot(registry);
         try {
@@ -167,22 +169,60 @@ public static class UpdateInstaller
             if (installer.ExitCode != 0) throw new IOException($"安装更新失败（{installer.ExitCode}）。");
             VerifyPayload(newTarget, job.AppSha256, job.Version);
             await launchAndVerify(newTarget);
-        } catch {
-            foreach (var path in new[] { job.Target, otherTarget }) {
-                if (!File.Exists(path)) continue;
-                var currentHash = Hash(path);
-                var previousHash = path == job.Target ? job.OldSha256 : otherHash;
-                if (currentHash != previousHash && currentHash != job.AppSha256)
-                    throw new IOException("安装期间程序被其他操作修改，未覆盖该文件；旧版备份：" + backup);
+        } catch (Exception updateError) {
+            var rollbackErrors = new List<Exception>();
+            async Task<bool> RestoreStepAsync(string name, Action action)
+            {
+                try { await RetrySharingViolationAsync(action); return true; }
+                catch (Exception error) { rollbackErrors.Add(new IOException(name + "失败。", error)); return false; }
             }
-            File.Copy(Path.Combine(backup, Path.GetFileName(job.Target)), job.Target, true);
-            if (otherHash != null) File.Copy(Path.Combine(backup, Path.GetFileName(otherTarget)), otherTarget, true);
-            else if (File.Exists(otherTarget)) File.Delete(otherTarget);
-            if (File.Exists(Path.Combine(backup, "Uninstall.exe"))) File.Copy(Path.Combine(backup, "Uninstall.exe"), uninstaller, true);
-            registrationSnapshot.Restore(registry);
-            var migration = Path.Combine(directory, InstalledMigration.MarkerName);
-            if (File.Exists(migration)) File.Delete(migration);
+            void CheckUnmodified(string path, string? previousHash)
+            {
+                SecureFiles.RejectLinks(path);
+                if (!File.Exists(path)) return;
+                var currentHash = Hash(path);
+                if (currentHash != previousHash && currentHash != job.AppSha256)
+                    throw new IOException("安装期间程序被其他操作修改，未覆盖该文件。");
+            }
+            var restoredProgram = await RestoreStepAsync("恢复旧版程序", () => {
+                // Recheck on every retry; another updater may have changed either executable.
+                CheckUnmodified(job.Target, job.OldSha256); CheckUnmodified(otherTarget, otherHash);
+                File.Copy(Path.Combine(backup, Path.GetFileName(job.Target)), job.Target, true);
+            });
+            if (restoredProgram) {
+                await RestoreStepAsync("恢复程序入口", () => {
+                    CheckUnmodified(otherTarget, otherHash);
+                    if (otherHash != null) File.Copy(Path.Combine(backup, Path.GetFileName(otherTarget)), otherTarget, true);
+                    else if (File.Exists(otherTarget)) File.Delete(otherTarget);
+                });
+                await RestoreStepAsync("恢复卸载器", () => {
+                    SecureFiles.RejectLinks(uninstaller);
+                    if (hadUninstaller) File.Copy(Path.Combine(backup, "Uninstall.exe"), uninstaller, true);
+                });
+                // A locked uninstaller must not leave the restored executable registered as the new version.
+                await RestoreStepAsync("恢复版本登记", () => registrationSnapshot.Restore(registry));
+                await RestoreStepAsync("清理安装迁移标记", () => {
+                    var migration = Path.Combine(directory, InstalledMigration.MarkerName);
+                    SecureFiles.RejectLinks(migration);
+                    if (File.Exists(migration)) File.Delete(migration);
+                });
+            }
+            if (rollbackErrors.Count != 0) {
+                rollbackErrors.Insert(0, updateError);
+                throw new IOException("更新失败，部分安装文件未能恢复。请关闭占用程序后重新运行安装包；旧版备份：" + backup,
+                    new AggregateException("更新失败及回退详情", rollbackErrors));
+            }
             throw;
+        }
+    }
+
+    private static async Task RetrySharingViolationAsync(Action action)
+    {
+        for (var attempt = 0; ; attempt++) {
+            try { action(); return; }
+            catch (IOException error) when (attempt < 10 && (error.HResult & 0xffff) is 32 or 33) {
+                await Task.Delay(200);
+            }
         }
     }
 
@@ -202,7 +242,14 @@ public static class UpdateInstaller
         using var process = Process.Start(start) ?? throw new IOException("无法启动更新后的程序。");
         try {
             for (var i = 0; i < 450; i++) {
-                if (ready.WaitOne(0)) return;
+                if (ready.WaitOne(0)) {
+                    // Self-tests terminate after readiness; wait for exit instead of racing the next file replacement.
+                    if (selfTest) {
+                        await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(15));
+                        if (process.ExitCode != 0) throw new IOException("新版程序自检失败，正在恢复旧版。");
+                    }
+                    return;
+                }
                 if (process.HasExited) throw new IOException("新版程序启动失败，正在恢复旧版。");
                 await Task.Delay(100);
             }

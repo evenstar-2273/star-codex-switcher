@@ -29,6 +29,25 @@ $sentinel=Join-Path $env:CODEX_SWITCHER_DATA_HOME 'preserve.txt'
 [IO.File]::WriteAllText($sentinel,'do not delete user accounts')
 $codexSentinel=Join-Path $env:CODEX_HOME 'auth.json'
 [IO.File]::WriteAllText($codexSentinel,'{"test_only":true}')
+# Synthetic nested credentials/settings/session files must survive every installer path byte for byte.
+$fixtures=@{
+ '账号数据\preservation-fixtures\profiles\synthetic\auth.json'='{"tokens":{"access_token":"synthetic-only","refresh_token":"test-only"}}'
+ '账号数据\preservation-fixtures\accounts.json'='{"accounts":[{"id":"synthetic-only"}]}'
+ '账号数据\preservation-fixtures\settings.json'='{"refreshIntervalMinutes":5}'
+ 'codex\config.toml'='model = "synthetic-only"'
+ 'codex\sessions\2026\synthetic.jsonl'='{"type":"synthetic-session"}'
+ 'codex\preservation-fixtures\state_5.sqlite'='synthetic database preservation marker'
+}
+foreach($relative in $fixtures.Keys){
+ $path=Join-Path $testRoot $relative
+ New-Item -ItemType Directory -Path (Split-Path -Parent $path) -Force | Out-Null
+ [IO.File]::WriteAllText($path,$fixtures[$relative])
+}
+$preserved=@{}
+foreach($path in @($sentinel,$codexSentinel)+@($fixtures.Keys | ForEach-Object {Join-Path $testRoot $_})){
+ $preserved[[IO.Path]::GetRelativePath($testRoot,$path)]=(Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash
+}
+$preserved | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $testRoot 'preservation-hashes.json') -Encoding utf8
 $install=Join-Path $testRoot '安装 程序'
 $app=Join-Path $install 'StarCodexSwitcher.exe'
 $uninstaller=Join-Path $install 'Uninstall.exe'
@@ -89,6 +108,10 @@ try {
  Assert ([IO.File]::ReadAllText($unknown) -eq 'keep unknown files') 'Uninstall removed unknown file'
  Assert ([IO.File]::ReadAllText($sentinel) -eq 'do not delete user accounts') 'Account data changed'
  Assert ([IO.File]::ReadAllText($codexSentinel) -eq '{"test_only":true}') 'Codex authentication data changed'
+ foreach($relative in $preserved.Keys){
+  $path=Join-Path $testRoot $relative
+  Assert ((Test-Path -LiteralPath $path) -and (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -eq $preserved[$relative]) ('Preserved data changed: '+$relative)
+ }
  $result='PASS: current-user install; Chinese/space path; shortcuts; update preserves deleted shortcuts; graceful exit; downgrade refusal; installed update/restart/rollback; uninstall preserves accounts, Codex auth, and unknown files.'
  [IO.File]::WriteAllText((Join-Path $testRoot 'result.txt'),$result)
  Write-Output $result

@@ -47,7 +47,7 @@ $nsisPath = (Get-Command makensis).Source
 ./scripts/package-installed.ps1 -SwiftRuntimeDirectory ./windows/artifacts/installer-runtime -Dotnet $dotnetPath -Makensis $nsisPath -OutputDirectory ./windows/artifacts/release
 ```
 
-当前版本为 `1.0.20`，后续从 `1.0.21` 递增。内部 `FileVersion` 使用四段形式（如 `1.0.20.0`），文件名和 Release tag 使用三段形式（如 `v1.0.20`）。可以通过 `-ReleaseTag` 显式指定；必须与实际 GitHub Release tag 完全一致。
+当前版本为 `1.0.22`。内部 `FileVersion` 使用四段形式（如 `1.0.22.0`），文件名和 Release tag 使用三段形式（如 `v1.0.22`）。可以通过 `-ReleaseTag` 显式指定；必须与实际 GitHub Release tag 完全一致。
 
 1.0.20 的交付名称如下；仓库地址中的 `star-codex-switcher` 保持不变：
 
@@ -85,6 +85,19 @@ $nsisPath = (Get-Command makensis).Source
 应用、安装与卸载程序、托盘统一使用 S 形双箭头/星标资源。修改资源时按 [图标资源说明](branding.md) 重新生成 ICO，并运行界面检查，确认所有入口图标一致。
 
 ## 手动 Actions 构建
+
+安装更新的回退检查必须同时覆盖程序文件、卸载器、版本登记与数据保留：
+
+```powershell
+dotnet build windows/CodexAccountSwitcher.InstallerFixture -c Release
+dotnet run --project windows/CodexAccountSwitcher.InstallerChecks -c Release -- --rollback-faults ./windows/CodexAccountSwitcher.InstallerFixture/bin/Release/net10.0-windows/CodexAccountSwitcher.InstallerFixture.exe ./windows/artifacts/rollback-faults
+```
+
+故障测试必须使用全新的输出目录。该检查仅操作随机测试注册表项与合成数据，覆盖短暂/持续文件占用、启动失败、安装器失败、并发修改与旧入口迁移；账号、凭据、设置和会话按文件列表及 SHA-256 校验。Windows CI 执行这些检查并保留诊断日志。
+
+发布前另用 `scripts/test-installed.ps1` 配合旧版主程序和新版完整应用执行真实 NSIS 安装、升级、启动回退、旧入口迁移、卸载检查。安装器与卸载器全过程都必须继承隔离的 `CODEX_SWITCHER_DATA_HOME`、`CODEX_HOME` 和 `CODEX_CLI_PATH`，包括失败后的现场清理，避免向正常运行的应用发送退出请求。成功回退必须恢复旧程序和旧登记；持续占用导致部分回退失败时必须报告失败、保留旧版文件与原始异常，不能报告成功。
+
+任何安装、升级或回退测试出现失败，须保留原始异常和失败现场，定位可复现机制并补充回归测试后再评估发布。不能仅凭后续重跑通过忽略首次失败；缺失日志时应明确历史触发条件尚未确认。
 
 打开仓库的 **Actions → Windows installer → Run workflow**。它从源码构建 Host，运行 Windows 检查，生成安装包并上传构建产物。它不会自动发布 Release，也不使用 SSH 密码。
 
