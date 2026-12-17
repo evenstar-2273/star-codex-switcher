@@ -111,8 +111,9 @@ internal static class ProjectAccountState
         foreach (var source in sources) foreach (var pair in Object(Object(source["app-server-pending-project-deletions-by-host"])[SourceHost(source)])) {
             blocked.Add(pair.Key); if (String(Object(pair.Value)["projectId"]) is { } id) blocked.Add(id);
         }
-        var registry = projects.Where(p => !Cloud(p.Metadata) && p.Roots.Length > 0 && p.Roots.All(LocalRoot)).ToArray();
+        var registry = projects.Where(p => p.Roots.Length > 0 && p.Roots.All(LocalRoot)).ToArray();
         var rootCounts = registry.GroupBy(p => RootsKey(p.Roots)).ToDictionary(group => group.Key, group => group.Count());
+        var backedLocals = new Dictionary<string, string>();
         var recovered = new JsonObject(); var mapping = new JsonObject();
         var aliases = new Dictionary<string, string>(); var currentAliases = new Dictionary<string, string>(); var serverToLegacy = new Dictionary<string, string>();
         foreach (var project in registry) {
@@ -124,7 +125,7 @@ internal static class ProjectAccountState
                 var explicitIds = matches.Where(pair => sourceMap.ContainsKey(pair.Key) ? String(sourceMap[pair.Key]) == project.Id : pair.Key == project.Id).ToArray();
                 if (explicitIds.Length > 1) { ambiguous = true; break; }
                 var chosen = explicitIds;
-                if (chosen.Length == 0 && rootCounts[roots] == 1) chosen = matches.Where(pair => !sourceMap.ContainsKey(pair.Key) || String(sourceMap[pair.Key]) == project.Id).ToArray();
+                if (chosen.Length == 0 && !Cloud(project.Metadata) && rootCounts[roots] == 1) chosen = matches.Where(pair => !sourceMap.ContainsKey(pair.Key) || String(sourceMap[pair.Key]) == project.Id).ToArray();
                 if (chosen.Length > 1) { ambiguous = true; break; }
                 if (chosen.Length == 1) candidates.Add((i, chosen[0].Key, (JsonObject)chosen[0].Value!));
             }
@@ -133,6 +134,19 @@ internal static class ProjectAccountState
             if (blocked.Contains(legacy) || recovered.ContainsKey(legacy)) continue;
             if (Object(target["local-projects"])[legacy] is JsonObject existing && (Cloud(existing) || RootsKey(Ids(existing["rootPaths"])) != roots ||
                 Object(Object(target[Map])[SourceHost(target)]).ContainsKey(legacy) && String(Object(Object(target[Map])[SourceHost(target)])[legacy]) != project.Id)) continue;
+            if (Cloud(project.Metadata)) {
+                // Newer Desktop builds also mark some local folders as ChatGPT-backed.
+                // Retain only the proven local identity. Never copy another owner's
+                // backing, migration map, pins, presentation or inferred memberships.
+                var folder = new JsonObject { ["id"] = legacy, ["rootPaths"] = Array(project.Roots) };
+                if (String(first.Entry["name"]) is { } name) folder["name"] = name;
+                foreach (var key in new[] { "createdAt", "updatedAt" })
+                    if (first.Entry[key] is JsonValue time && time.TryGetValue<long>(out _)) folder[key] = time.DeepClone();
+                recovered[legacy] = folder;
+                aliases[legacy] = legacy;
+                backedLocals[project.Id] = legacy;
+                continue;
+            }
             recovered[legacy] = first.Entry.DeepClone(); mapping[legacy] = project.Id; serverToLegacy[project.Id] = legacy; aliases[project.Id] = legacy;
             foreach (var candidate in candidates) { aliases[candidate.Id] = legacy; if (candidate.Source == 1) currentAliases[candidate.Id] = legacy; }
         }
@@ -150,7 +164,12 @@ internal static class ProjectAccountState
         foreach (var thread in threads.Where(t => t.User)) {
             if (nonlocal.Contains(thread.Id) || ungrouped.Contains(thread.Id)) continue;
             string? legacy = null;
-            if (thread.ProjectId is { } server) serverToLegacy.TryGetValue(server, out legacy);
+            if (thread.ProjectId is { } server) {
+                if (!serverToLegacy.TryGetValue(server, out legacy) && backedLocals.TryGetValue(server, out var local) &&
+                    explicitAssignments.TryGetValue(thread.Id, out var owner) && String(owner["projectKind"]) == "local" &&
+                    String(owner["projectId"]) == local && thread.Cwd is { } directory &&
+                    Ids(recovered[local]?["rootPaths"]).Select(PathKey).Contains(PathKey(directory))) legacy = local;
+            }
             else if (explicitAssignments.TryGetValue(thread.Id, out var saved) && String(saved["projectKind"]) == "local" &&
                 String(saved["projectId"]) is { } old && aliases.TryGetValue(old, out var mapped) && thread.Cwd is { } cwd && Ids(recovered[mapped]?["rootPaths"]).Select(PathKey).Contains(PathKey(cwd))) legacy = mapped;
             if (legacy == null) continue;

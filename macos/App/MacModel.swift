@@ -73,7 +73,16 @@ final class MacModel: ObservableObject {
         }
     }
     func run(_ command: String, account: UUID? = nil, text: String? = nil, value: Bool? = nil) {
-        Task { do { _ = try await request(command, account: account, text: text, value: value) } catch { self.error = error.localizedDescription } }
+        Task {
+            let handoff = command == "switch" || command == "restart"
+            do {
+                _ = try await request(command, account: account, text: text, value: value)
+                if handoff && progress?.percent != 100 { progress = nil }
+            } catch {
+                if handoff { progress = nil }
+                self.error = error.localizedDescription
+            }
+        }
     }
     func refresh(_ id: UUID? = nil) {
         if let id { guard refreshes.insert(id).inserted else { return } } else { guard !refreshAll else { return }; refreshAll = true }
@@ -108,9 +117,9 @@ final class MacModel: ObservableObject {
                     do { continuation.resume(returning: try decode(message["result"] as? [String: Any] ?? [:], as: MacReply.self)) }
                     catch { continuation.resume(throwing: MacFailure(message: "账号服务返回的数据无法识别，请重试。")) }
                 }
-                if progress != nil && (message["error"] as? String != nil || state.error != nil) { progress = nil }
             case "progress":
                 progressDismissal?.cancel(); progress = try decode(message["progress"]!, as: MacProgress.self)
+                if progress?.activity == "cancelled" { progress = nil; return }
                 if progress?.percent == 100 { progressDismissal = Task { try? await Task.sleep(for: .milliseconds(2500)); if !Task.isCancelled { progress = nil } } }
             case "platform":
                 guard let id = message["id"] as? Int, let method = message["method"] as? String else { return }

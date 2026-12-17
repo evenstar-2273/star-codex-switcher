@@ -352,6 +352,10 @@ internal static class RefreshResetChecks
                 All<TextBlock>(rows[1]).Any(text => text.Text == "未提供"), "Reset list sorts earliest expiry first and does not invent missing grant times.");
             Check(rows.All(row => All<TextBlock>(row).Any(text => text.Text == "可用")) && client.ResetCalls.Count == 0,
                 "Opening credit details only displays available cards without consuming them.");
+            Check(All<RadioButton>(rows[0]).Single().IsChecked == true, "Earliest usable card is selected by default.");
+            All<RadioButton>(rows[1]).Single().RaiseEvent(new RoutedEventArgs(RadioButton.ClickEvent)); Pump(30);
+            Check(All<RadioButton>(window).Skip(1).First().IsChecked == true && All<Button>(window).Any(b => Name(b) == "使用所选重置卡 · 消耗 1 张") &&
+                client.ResetCalls.Count == 0, "Changing the selected card is explicit and never submits a reset.");
             Capture(window, Path.Combine(output, $"reset-list-{(dark ? "dark" : "light")}.png"));
             window.Width = 480; Pump(40);
             rows = All<Grid>(window).Where(row => Name(row) == "重置卡明细行").ToArray();

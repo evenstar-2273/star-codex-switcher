@@ -48,7 +48,18 @@ struct MacMainView: View {
             if let progress = model.progress { VStack(alignment: .leading, spacing: 22) {
                 Text(progress.percent == 100 ? "操作完成" : "正在切换账号").font(.title.bold())
                 Text(progress.message); ProgressView(value: Double(progress.percent), total: 100)
-                Text("验证账号 → 关闭 Codex → 恢复项目 → 修复会话 → 启动").font(.caption).foregroundStyle(.secondary)
+                Text(model.state.settings.automaticSessionRepair ? "检查任务 → 验证账号 → 关闭 Codex → 恢复项目 → 修复会话 → 启动" : "检查任务 → 验证账号 → 关闭 Codex → 启动").font(.caption).foregroundStyle(.secondary)
+                if progress.activity == "prompt" || progress.activity == "waiting" {
+                    Text("立即继续可能中断任务。等待期间可随时取消，任务不会自动重发。").foregroundStyle(.orange)
+                    HStack {
+                        Button("取消") { model.run("switchCancel") }
+                        Spacer()
+                        Button("立即继续") { model.run("switchNow") }
+                        if progress.activity == "prompt" {
+                            Button("等待任务完成后继续") { model.run("switchWait") }.buttonStyle(.borderedProminent)
+                        }
+                    }
+                }
                 if let notice = progress.notice { Text(notice).foregroundStyle(.orange) }
                 if progress.percent == 100 { HStack { Spacer(); Button("关闭") { model.progress = nil } } }
             }.padding(30).frame(width: 520).interactiveDismissDisabled(progress.percent < 100) }

@@ -23,6 +23,7 @@ public sealed class MainWindow : Window
     private readonly ScrollViewer scroll = new() { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
     private readonly Grid surface = new();
     private readonly SwitchProgressPanel switchProgress;
+    private string? selectedCardId;
     private bool switching;
     private bool switchCompleted;
     private readonly Border updateOverlay = new() { Background = new SolidColorBrush(Color.FromArgb(128, 0, 0, 0)), Visibility = Visibility.Collapsed };
@@ -92,7 +93,7 @@ public sealed class MainWindow : Window
         WindowStyle = WindowStyle.SingleBorderWindow; ResizeMode = ResizeMode.CanResize; ShowInTaskbar = true;
         SetResourceReference(BackgroundProperty, "Surface"); WindowStartupLocation = WindowStartupLocation.CenterScreen;
         scroll.SetResourceReference(BackgroundProperty, "Surface");
-        switchProgress = new SwitchProgressPanel(() => { scroll.IsEnabled = true; Render(); });
+        switchProgress = new SwitchProgressPanel(() => { scroll.IsEnabled = true; Render(); }, decision => _ = client.CommandAsync(decision));
         surface.Children.Add(scroll); surface.Children.Add(updateOverlay); surface.Children.Add(switchProgress); Content = surface;
         if (client is ISwitchProgressSource progressSource) progressSource.SwitchProgressChanged += OnSwitchProgress;
         AutomationProperties.SetName(updateOverlay, "更新遮罩");
@@ -141,7 +142,7 @@ public sealed class MainWindow : Window
     private async Task Run(string command, Guid? id = null, bool? value = null, string? language = null) {
         if (command is "switch" or "restart") {
             if (IsBusy || State.IsAddingAccount || id == null || closingForExit) return;
-            switching = true; switchCompleted = false; localError = null; scroll.IsEnabled = false; switchProgress.Begin(command == "restart"); Render();
+            switching = true; switchCompleted = false; localError = null; scroll.IsEnabled = false; switchProgress.Begin(command == "restart", State.Settings.AutomaticSessionRepair); Render();
             try { await client.CommandAsync(command, id, value, language); }
             catch (Exception ex) { localError = WindowsLocalization.Error(ex.Message, State.Settings.Language); }
             finally {
@@ -160,8 +161,12 @@ public sealed class MainWindow : Window
             // busy until all of it completes, including before the host acknowledges it.
             var rotation = new RefreshRotation(id);
             resetRotation = rotation; localError = null;
+            var card = selectedCardId;
             Render();
-            try { await client.CommandAsync(command, id, value, language); }
+            try {
+                if (client is IResetCardClient precise) await precise.ResetCardAsync(id.Value, card ?? "");
+                else await client.CommandAsync(command, id, value, language);
+            }
             catch (Exception ex) { localError = ex.Message; }
             finally {
                 rotation.Dispose();
@@ -246,6 +251,7 @@ public sealed class MainWindow : Window
     private void StartConfirmation(AccountRow row, string destination) {
         if (IsBusy || State.IsAddingAccount) return;
         if ((destination is "switch" or "restart") && QuotaReadException.IsAuthenticationFailure(State.Accounts.FirstOrDefault(account => account.Profile.Id == row.Profile.Id)?.UsageError)) return;
+        selectedCardId = row.Usage?.PendingCardId ?? ResetCreditSnapshot.Selectable(row.Usage?.ResetCards, now()).FirstOrDefault()?.Id;
         confirmationReturnPage = "accounts"; target = row; page = destination; Render();
     }
     private void OnClientChanged()
@@ -665,7 +671,11 @@ public sealed class MainWindow : Window
         var buttons = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right }; buttons.Children.Add(Button(T("cancel"), () => Navigate(confirmationReturnPage)));
         var command = page; var id = target.Profile.Id;
         var resetting = page == "resetQuota" && resetRotation?.Includes(id) == true;
-        var confirm = Button(page == "resetQuota" ? resetting ? L("重置中…", "Resetting…") : L("使用最近到期重置", "Use earliest-expiring reset") : T(command), () => {
+        var selectable = ResetCreditSnapshot.Selectable(target.Usage?.ResetCards, now());
+        var explicitChoice = selectedCardId != null && selectedCardId != selectable.FirstOrDefault()?.Id;
+        var retry = target.Usage?.PendingCardId != null;
+        var confirmText = retry ? L("按原请求重试", "Retry original reset") : explicitChoice ? L("使用所选重置卡", "Use selected credit") : L("使用最近到期重置", "Use earliest-expiring reset");
+        var confirm = Button(page == "resetQuota" ? resetting ? L("重置中…", "Resetting…") : confirmText : T(command), () => {
             if (IsBusy || State.IsAddingAccount || command == "resetQuota" && State.Accounts.FirstOrDefault(row => row.Profile.Id == id)?.Usage?.ResetCreditsRemaining is not > 0 ||
                 (command is "switch" or "restart") && QuotaReadException.IsAuthenticationFailure(State.Accounts.FirstOrDefault(row => row.Profile.Id == id)?.UsageError)) return;
             if (command == "resetQuota") _ = Run(command, id);
@@ -674,7 +684,10 @@ public sealed class MainWindow : Window
         if (resetting) AttachResetRotation(confirm);
         confirm.IsEnabled &= !State.IsAddingAccount && (page != "resetQuota" || target.Usage?.ResetCreditsRemaining > 0) &&
             (page is not ("switch" or "restart") || !QuotaReadException.IsAuthenticationFailure(target.UsageError));
-        if (page == "resetQuota") AutomationProperties.SetName(confirm, resetting ? L("重置中…", "Resetting…") : L("使用最近到期重置 · 消耗 1 张", "Use earliest-expiring reset · use one credit"));
+        if (page == "resetQuota") {
+            if (client is IResetCardClient) confirm.IsEnabled &= selectable.Any(c => c.Id == selectedCardId) && (!retry || selectedCardId == target.Usage?.PendingCardId);
+            AutomationProperties.SetName(confirm, resetting ? L("重置中…", "Resetting…") : confirmText + L(" · 消耗 1 张", " · use one credit"));
+        }
         confirm.Margin = new Thickness(10, 0, 0, 0); Primary(confirm); buttons.Children.Add(confirm); content.Children.Add(buttons);
         var box = Box(content); box.MaxWidth = 720; box.HorizontalAlignment = HorizontalAlignment.Stretch; body.Children.Add(box);
     }
@@ -683,8 +696,11 @@ public sealed class MainWindow : Window
         AutomationProperties.SetName(list, L("重置卡明细", "Reset credit details"));
         var heading = Text(L("可用重置卡明细", "Available reset credits"), 14, bold: true);
         heading.Margin = new Thickness(0, 0, 0, 8); list.Children.Add(heading);
-        var cards = usage.ResetCards?.Where(card => card.ResetType == "codexRateLimits" && card.Status == "available")
-            .OrderBy(card => card.ExpiresAt ?? DateTimeOffset.MaxValue).ThenBy(card => card.GrantedAt).ToArray();
+        var cards = ResetCreditSnapshot.Selectable(usage.ResetCards, now());
+        if (usage.PendingCardId != null || cards.Length > 0 && !cards.Any(c => c.Id == selectedCardId)) {
+            var hint = Text(usage.PendingCardId != null ? "上次重置待确认。继续将使用原卡和原请求编号，不会换卡。" : "所选卡已不可用，请重新选择。", 13);
+            hint.TextWrapping = TextWrapping.Wrap; hint.SetResourceReference(TextBlock.ForegroundProperty, "Warning"); list.Children.Add(hint);
+        }
         if (cards is not { Length: > 0 } || usage.ResetCreditsRemaining is null or 0) {
             var empty = Text(usage.ResetCreditsRemaining == 0 ? L("暂无可用重置卡。", "No reset credits available.")
                 : L("暂未获取到重置卡明细，请刷新后查看。", "Credit details are unavailable; refresh to check."), 14, muted: true);
@@ -702,7 +718,10 @@ public sealed class MainWindow : Window
                 row.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
                 var badgeText = Text(expired ? L("待刷新", "Recheck") : L("可用", "Available"), 13, bold: true);
                 badgeText.SetResourceReference(TextBlock.ForegroundProperty, expired ? "Warning" : "Success");
-                var badge = Box(badgeText, "InputSurface", 14); badge.Padding = new Thickness(10, 5, 10, 5);
+                var badge = new RadioButton { GroupName = "ResetCard", Content = badgeText, IsChecked = card.Id == selectedCardId,
+                    VerticalContentAlignment = VerticalAlignment.Center, IsEnabled = !IsBusy && !expired && (usage.PendingCardId == null || card.Id == usage.PendingCardId) };
+                AutomationProperties.SetName(badge, L($"选择第 {i + 1} 张重置卡", $"Select reset credit {i + 1}"));
+                badge.Click += (_, _) => { selectedCardId = card.Id; Render(); };
                 badge.HorizontalAlignment = HorizontalAlignment.Left; badge.VerticalAlignment = VerticalAlignment.Top;
                 Grid.SetRowSpan(badge, 2); row.Children.Add(badge);
                 string Date(DateTimeOffset? date) => date?.ToLocalTime().ToString("MM-dd HH:mm") ?? L("未提供", "Not provided");
@@ -810,6 +829,10 @@ public sealed class MainWindow : Window
         Row(quotaRefresh, L("刷新间隔", "Refresh interval"), "\uE72C", quotaRefreshSelector,
             L("禁用仅停止定时刷新，不影响手动刷新。应用驻留托盘时仍会定时刷新，电脑需保持唤醒。自定义范围为 1–1440 分钟，点击保存，也可按 Enter 或移开焦点保存。",
                 "Disabling stops scheduled refreshes only; manual refresh remains available. Scheduled refreshes continue in the tray while the computer is awake. Custom: 1–1440 minutes; click Save, press Enter or move focus to save."), alignTop: true);
+        var switchingOptions = Section(L("账号切换", "Account switching"));
+        Row(switchingOptions, L("自动修复项目和会话显示", "Repair project and session visibility"), "\uE8AB",
+            Toggle("自动修复项目和会话显示", State.Settings.AutomaticSessionRepair, value => _ = Run("automaticSessionRepair", value: value)),
+            L("切号和重启时检查本地项目分组和会话索引。关闭后保留原有显示数据。", "Check local projects and session indexes on switch and restart. Turn off to leave them unchanged."));
         var automation = Section(L("自动重置", "Automatic reset"));
         Row(automation, T("auto_reset"), "\uE777", Toggle(T("auto_reset"), State.Settings.AutoResetEnabled, value => _ = Run("autoReset", value: value)), T("auto_reset_hint"));
         var log = Button(T("open_reset_log"), () => {

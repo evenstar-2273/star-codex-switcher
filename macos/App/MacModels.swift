@@ -3,7 +3,7 @@ import Foundation
 struct MacProfile: Decodable, Identifiable { let id: UUID; let displayName: String; let email: String? }
 struct MacCredit: Decodable, Identifiable { let id: String; let status: String; let resetType: String; let expiresAt: String?; let grantedAt: String? }
 struct MacQuota: Decodable { let seconds: Int; let remainingPercent: Int; let resetsAt: String? }
-struct MacUsage: Decodable { let resetCreditsRemaining: Int?; let resetCreditsExpireAt: String?; let resetCards: [MacCredit]? }
+struct MacUsage: Decodable { let resetCreditsRemaining: Int?; let resetCreditsExpireAt: String?; let resetCards: [MacCredit]?; let pendingCardId: String? }
 struct MacSubscription: Decodable { let activeUntil: String; let isVerified: Bool }
 struct MacAccount: Decodable, Identifiable {
     let profile: MacProfile; let initials: String; let usage: MacUsage?; let usageError: String?
@@ -11,14 +11,16 @@ struct MacAccount: Decodable, Identifiable {
     var id: UUID { profile.id }
 }
 struct MacPreferences: Decodable {
+    var automaticSessionRepair = true
     var autoResetEnabled = false
     var quotaRefreshIntervalMinutes = 5
     var showsMenuBarPercentage = true
     var statusBarUsageWindow = "fiveHour"
     init() {}
-    private enum CodingKeys: String, CodingKey { case autoResetEnabled, quotaRefreshIntervalMinutes, showsMenuBarPercentage, statusBarUsageWindow }
+    private enum CodingKeys: String, CodingKey { case automaticSessionRepair, autoResetEnabled, quotaRefreshIntervalMinutes, showsMenuBarPercentage, statusBarUsageWindow }
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
+        automaticSessionRepair = try values.decodeIfPresent(Bool.self, forKey: .automaticSessionRepair) ?? true
         autoResetEnabled = try values.decodeIfPresent(Bool.self, forKey: .autoResetEnabled) ?? false
         quotaRefreshIntervalMinutes = try values.decodeIfPresent(Int.self, forKey: .quotaRefreshIntervalMinutes) ?? 5
         showsMenuBarPercentage = try values.decodeIfPresent(Bool.self, forKey: .showsMenuBarPercentage) ?? true
@@ -31,7 +33,7 @@ struct MacSnapshot: Decodable {
 }
 struct MacBadge: Decodable { let key: String; let label: String; let background: String; let foreground: String; let border: String }
 struct MacPresentation: Decodable, Identifiable { let id: UUID; let badge: MacBadge; let windows: [MacQuota]; let authenticationFailed: Bool; let error: String?; let reset: String }
-struct MacProgress: Decodable { let percent: Int; let message: String; let notice: String? }
+struct MacProgress: Decodable { let percent: Int; let message: String; let notice: String?; let activity: String? }
 struct MacReply: Decodable, Sendable { var content: String?; var preview: String? }
 
 enum MacTime {

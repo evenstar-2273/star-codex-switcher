@@ -103,6 +103,8 @@ internal static class ResetCreditsChecks
         catch (ResetCreditException ex) { Require(!ex.Message.Contains("SECRET_TOKEN"), "Parser errors do not expose response content."); }
     }
 
+    private const string TwoCards = """{"available_count":2,"credits":[{"id":"later","status":"available","expires_at":"2099-02-01T00:00:00Z"},{"id":"early","status":"available","expires_at":"2099-01-01T00:00:00Z"}]}""";
+
     private static async Task HttpChecks()
     {
         var credential = GuardedChecks.Credential("reset-fixture");
@@ -112,46 +114,106 @@ internal static class ResetCreditsChecks
             Require(request.Headers.Authorization?.Scheme == "Bearer" && request.Headers.Authorization.Parameter == credential.AccessToken, "Bearer credential stays in request header.");
             Require(request.Headers.GetValues("ChatGPT-Account-Id").Single() == credential.AccountID, "Workspace header is preserved.");
             requests.Add(request.Method.Method);
-            if (request.Method == HttpMethod.Get) return Response(200, "{\"available_count\":2}");
+            if (request.Method == HttpMethod.Get) return Response(200, TwoCards);
             Require(request.RequestUri!.AbsolutePath == "/backend-api/wham/rate-limit-reset-credits/consume", "Consume uses the dedicated fixed path.");
             using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync());
-            Require(body.RootElement.EnumerateObject().Count() == 1, "Consume has only its idempotency key.");
+            Require(body.RootElement.EnumerateObject().Count() == 2 && body.RootElement.GetProperty("credit_id").GetString() == (redeemIds.Count == 0 ? "early" : "later"),
+                "Default order and explicit selection must be transmitted with the request ID.");
             redeemIds.Add(Guid.Parse(body.RootElement.GetProperty("redeem_request_id").GetString()!));
-            return Response(200, "{}");
+            return Response(200, JsonSerializer.Serialize(new { code = "reset", credit = new { id = body.RootElement.GetProperty("credit_id").GetString() } }));
         }), () => Now)) {
-            await service.ConsumeAsync(credential, default); await service.ConsumeAsync(credential, default);
+            await service.ConsumeAsync(credential, null, default); await service.ConsumeAsync(credential, "later", default);
             Require(requests.SequenceEqual(new[] { "GET", "POST", "GET", "POST" }) && redeemIds.Distinct().Count() == 2, "Each explicit reset checks the balance then posts exactly once with a unique UUID.");
         }
-        foreach (var json in new[] { "{}", "{\"available_count\":0}", "{\"available_count\":-3}" }) {
+        await DurableRedemptionChecks(credential);
+        foreach (var json in new[] { "{}", "{\"available_count\":0}", "{\"available_count\":-3}", "{\"available_count\":1}",
+            """{"credits":[{"id":"same","status":"available"},{"id":"same","status":"used"}]}""",
+            """{"credits":[{"id":"a","credit_id":"b","status":"available"}]}""",
+            """{"credits":[{"id":"a","status":"available","state":"revoked"}]}""",
+            """{"credits":[{"id":"a","status":"available","expires_at":"invalid"}]}""" }) {
             var posts = 0;
             using var service = new OfficialResetCredits(new Handler((r, _) => { if (r.Method == HttpMethod.Post) posts++; return Task.FromResult(Response(200, json)); }));
-            var failure = await Failure(() => service.ConsumeAsync(credential, default));
+            var failure = await Failure(() => service.ConsumeAsync(credential, null, default));
             Require(posts == 0 && !failure.OutcomeUncertain, "Unknown/zero/invalid counts cannot cause a POST.");
         }
         foreach (var status in new[] { 401, 403, 302, 429, 500 }) {
             var calls = 0;
             using var service = new OfficialResetCredits(new Handler((_, _) => { calls++; return Task.FromResult(Response(status, "SECRET_TOKEN")); }));
-            var failure = await Failure(() => service.ConsumeAsync(credential, default));
+            var failure = await Failure(() => service.ConsumeAsync(credential, null, default));
             Require(calls == 1 && !failure.Message.Contains("SECRET_TOKEN"), "Preflight failures never consume or leak server content.");
         }
         foreach (var status in new[] { 401, 403, 302, 409, 429, 500, 504 }) {
             var posts = 0;
             using var service = new OfficialResetCredits(new Handler((r, _) => {
-                if (r.Method == HttpMethod.Get) return Task.FromResult(Response(200, "{\"available_count\":1}"));
+                if (r.Method == HttpMethod.Get) return Task.FromResult(Response(200, TwoCards));
                 posts++; return Task.FromResult(Response(status, "SECRET_TOKEN"));
             }));
-            var failure = await Failure(() => service.ConsumeAsync(credential, default));
-            Require(posts == 1 && !failure.Message.Contains("SECRET_TOKEN") && failure.OutcomeUncertain == (status >= 500), "Failed POST is never retried and ambiguous 5xx is marked uncertain.");
+            var failure = await Failure(() => service.ConsumeAsync(credential, null, default));
+            Require(posts == 1 && !failure.Message.Contains("SECRET_TOKEN") && failure.OutcomeUncertain == (status != 401), "Failed POST is never retried and ambiguous 5xx is marked uncertain.");
         }
         foreach (var timeout in new[] { true, false }) {
             var posts = 0;
             using var service = new OfficialResetCredits(new Handler((r, _) => {
-                if (r.Method == HttpMethod.Get) return Task.FromResult(Response(200, "{\"available_count\":1}"));
+                if (r.Method == HttpMethod.Get) return Task.FromResult(Response(200, TwoCards));
                 posts++; throw timeout ? new TaskCanceledException("SECRET_TOKEN") : new HttpRequestException("SECRET_TOKEN");
             }));
-            var failure = await Failure(() => service.ConsumeAsync(credential, default));
+            var failure = await Failure(() => service.ConsumeAsync(credential, null, default));
             Require(posts == 1 && failure.OutcomeUncertain && !failure.Message.Contains("SECRET_TOKEN"), "Timeout/connection loss cannot automatically repeat a POST.");
         }
+    }
+
+    private static async Task DurableRedemptionChecks(LoginCredential credential)
+    {
+        var root = Path.Combine(Path.GetTempPath(), "star-card-" + Guid.NewGuid());
+        Directory.CreateDirectory(root);
+        var balance = TwoCards;
+        var calls = new List<(string Card, string Request)>();
+        var mode = "disconnect";
+        OfficialResetCredits Start() => new(new Handler(async (r, _) => {
+            if (r.Method == HttpMethod.Get) return Response(200, balance);
+            using var doc = JsonDocument.Parse(await r.Content!.ReadAsStringAsync());
+            var key = doc.RootElement.GetProperty("redeem_request_id").GetString()!;
+            var id = doc.RootElement.GetProperty("credit_id").GetString()!;
+            calls.Add((id, key));
+            if (mode == "disconnect") throw new HttpRequestException();
+            if (mode == "reject") return Response(409, """{"code":"selected_credit_unavailable"}""");
+            if (mode == "mismatch") return Response(200, """{"code":"reset","credit":{"id":"different"}}""");
+            if (mode == "unknown") return Response(200, "{}");
+            return Response(200, JsonSerializer.Serialize(new { code = "already_redeemed", credit = new { id } }));
+        }), () => Now, root);
+        try {
+            using (var service = Start()) {
+                await Failure(() => service.ConsumeAsync(credential, "missing", default));
+                Require(calls.Count == 0, "Unavailable card cannot fall through to another card.");
+                await Failure(() => service.ConsumeAsync(credential, "early", default));
+                var pending = File.ReadAllText(Directory.GetFiles(root, "reset-pending-*").Single());
+                Require(!pending.Contains(credential.AccessToken) && !pending.Contains(credential.Email), "Pending record excludes credentials and addresses.");
+            }
+            using (var restarted = Start()) {
+                balance = """{"available_count":2}""";
+                Require((await restarted.ReadAsync(credential, default)).PendingCardId == "early", "Balance-only response cannot dismiss an unresolved attempt.");
+                balance = TwoCards;
+                await Failure(() => restarted.RedeemAsync(credential, "early", Guid.NewGuid().ToString(), default));
+                await Failure(() => restarted.ConsumeAsync(credential, "later", default));
+                Require(calls.Count == 1, "Neither the scheduler nor an unrelated card may replay an ambiguous reset.");
+                mode = "ok";
+                await restarted.ConsumeAsync(credential, "early", default);
+                Require(calls.Count == 2 && calls[0] == calls[1], "Explicit retry after restart reuses the original card and request.");
+                await Failure(() => restarted.ConsumeAsync(credential, "early", default));
+                Require(calls.Count == 2, "A stale balance cannot re-spend a confirmed card.");
+                balance = """{"available_count":1,"credits":[{"id":"later","status":"available","expires_at":"2099-02-01T00:00:00Z"}]}""";
+                Require((await restarted.ReadAsync(credential, default)).PendingCardId == null, "Fresh full list confirms consumption.");
+                mode = "reject";
+                await Failure(() => restarted.ConsumeAsync(credential, "later", default));
+                Require((await restarted.ReadAsync(credential, default)).PendingCardId == null, "Definitive rejection releases pending state.");
+                mode = "mismatch";
+                var key = Guid.NewGuid().ToString();
+                var error = await Failure(() => restarted.RedeemAsync(credential, "later", key, default));
+                Require(error.OutcomeUncertain && calls.Last() == ("later", key), "Automatic reset pins card and rejects mismatched receipt.");
+                mode = "unknown";
+                Require((await Failure(() => restarted.ConsumeAsync(credential, "later", default))).OutcomeUncertain, "Unknown success body does not imply redemption.");
+            }
+        } finally { SecureFiles.DeleteOwnedDirectory(Path.GetTempPath(), root); }
     }
 
     private static async Task ClientChecks()
@@ -294,7 +356,7 @@ internal static class ResetCreditsChecks
             return Task.FromResult(new ResetCreditSnapshot(Available, Now.AddDays(2), Enumerable.Range(0, Available)
                 .Select(index => new BankedCredit("fixture-" + index, "available", "codexRateLimits", Now.AddDays(2 + index), Now.AddDays(-2))).ToArray()));
         }
-        public async Task ConsumeAsync(LoginCredential credential, CancellationToken ct) {
+        public async Task ConsumeAsync(LoginCredential credential, string? selectedCardId, CancellationToken ct) {
             Require(fixture.Running == 0, "No Swift auto-reset process runs during a consume.");
             Consumes++;
             if (Gate != null) await Gate.Task.WaitAsync(ct);

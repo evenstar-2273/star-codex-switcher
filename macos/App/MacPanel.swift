@@ -15,6 +15,7 @@ struct MacPanel: View {
     @State private var reveal = false
     @State private var message = ""
     @State private var busy = false
+    @State private var selectedCard: String?
     @State private var interval = 5
     @State private var custom = "5"
     @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
@@ -42,6 +43,7 @@ struct MacPanel: View {
             .onAppear {
                 let minutes = model.state.settings.quotaRefreshIntervalMinutes
                 custom = String(max(1, minutes)); interval = [0, 2, 5, 10, 15].contains(minutes) ? minutes : -1
+                if panel == "reset" { selectedCard = account?.usage?.pendingCardId ?? cards(at: Date()).first?.id }
                 if panel == "export" { loadExport() }
             }
             .onChange(of: model.state.isAddingAccount) { old, new in
@@ -108,24 +110,61 @@ struct MacPanel: View {
             }
         }
     }
+    private func cards(at date: Date) -> [MacCredit] {
+        (account?.usage?.resetCards ?? []).filter {
+            $0.status == "available" && $0.resetType == "codexRateLimits" && (MacTime.date($0.expiresAt) ?? .distantFuture) > date
+        }.sorted {
+            let a = MacTime.date($0.expiresAt) ?? .distantFuture
+            let b = MacTime.date($1.expiresAt) ?? .distantFuture
+            return a == b ? $0.id < $1.id : a < b
+        }
+    }
+
+    private func resetActions(_ credits: [MacCredit]) -> some View {
+        let pending = account?.usage?.pendingCardId
+        let valid = credits.contains { $0.id == selectedCard } && (pending == nil || selectedCard == pending)
+        let title = pending != nil ? "按原请求重试" : selectedCard == credits.first?.id ? "使用最近到期重置" : "使用所选重置卡"
+        return VStack(alignment: .leading, spacing: 12) {
+            Text(pending != nil ? "上次重置待确认。继续将使用原卡和原请求编号，不会换卡。" :
+                valid ? "将消耗所选的 1 张重置卡。完成后刷新额度与次数，不会切换当前登录。" : "所选卡不可用，请重新选择或刷新后重试。")
+                .padding().background(.orange.opacity(0.15), in: RoundedRectangle(cornerRadius: 10))
+            HStack {
+                Spacer()
+                Button("取消") { close() }.disabled(busy)
+                Button {
+                    guard let card = selectedCard, let id = selection else { return }
+                    perform {
+                        _ = try await model.request("resetQuota", account: id, text: card)
+                        if let error = model.state.error { throw MacFailure(message: error) }
+                        close()
+                    }
+                } label: {
+                    HStack { if busy { ProgressView().controlSize(.small) }; Text(busy ? "重置中…" : title) }
+                }.buttonStyle(.borderedProminent).disabled(busy || !valid || (account?.usage?.resetCreditsRemaining ?? 0) <= 0)
+            }
+        }
+    }
     private var resetView: some View {
         TimelineView(.periodic(from: .now, by: 30)) { timeline in
             VStack(alignment: .leading, spacing: 14) {
                 Text(account?.profile.email ?? account?.profile.displayName ?? "账号已删除").font(.headline)
                 Text("可用重置次数：\(account?.usage?.resetCreditsRemaining ?? 0)").bold()
-                ForEach((account?.usage?.resetCards ?? []).filter { $0.status == "available" }.sorted { (MacTime.date($0.expiresAt) ?? .distantFuture) < (MacTime.date($1.expiresAt) ?? .distantFuture) }) { credit in
-                    HStack(alignment: .top) {
+                let available = cards(at: timeline.date)
+                ForEach(available) { credit in
+                    Button { selectedCard = credit.id } label: {
+                        HStack(alignment: .top) {
+                        Image(systemName: selectedCard == credit.id ? "largecircle.fill.circle" : "circle").foregroundStyle(Color.accentColor)
                         Text("可用").foregroundStyle(.green); Spacer()
                         VStack(alignment: .leading) { Text("发放时间").foregroundStyle(.secondary); Text(MacTime.display(credit.grantedAt)) }
                         Spacer()
                         VStack(alignment: .leading) { Text("到期时间").foregroundStyle(.secondary); Text(MacTime.display(credit.expiresAt)); Text("（\(MacTime.remaining(credit.expiresAt, now: timeline.date))）") }.foregroundStyle(Color.expiry(credit.expiresAt, now: timeline.date, reset: true))
-                    }.padding().background(.quaternary, in: RoundedRectangle(cornerRadius: 10))
+                        }.padding().background(.quaternary, in: RoundedRectangle(cornerRadius: 10))
+                    }.buttonStyle(.plain).disabled(busy || (account?.usage?.pendingCardId != nil && account?.usage?.pendingCardId != credit.id))
                 }
                 ForEach(Array((selection.flatMap { model.presentation[$0]?.windows } ?? []).enumerated()), id: \.offset) { _, window in
                     HStack { Text("额度自动恢复：\(MacTime.window(window.seconds)) \(MacTime.display(window.resetsAt))"); Text("（\(MacTime.remaining(window.resetsAt, now: timeline.date))）").foregroundStyle(.green) }.font(.caption)
                 }
-                Text("本次操作将消耗 1 张最近到期的重置卡。完成后刷新额度与次数，不会切换当前登录。").padding().background(.orange.opacity(0.15), in: RoundedRectangle(cornerRadius: 10))
-                HStack { Spacer(); Button("取消") { close() }.disabled(busy); Button { perform { _ = try await model.request("resetQuota", account: selection); if let error = model.state.error { throw MacFailure(message: error) }; close() } } label: { HStack { if busy { ProgressView().controlSize(.small) }; Text(busy ? "重置中…" : "使用最近到期重置") } }.buttonStyle(.borderedProminent).disabled(busy || (account?.usage?.resetCreditsRemaining ?? 0) <= 0) }
+                resetActions(available)
             }
         }
     }
@@ -161,6 +200,7 @@ struct MacPanel: View {
                 Button("保存") { saveInterval() }.disabled(busy)
             }.onSubmit(saveInterval)
             Text("自定义范围 1–1440 分钟。后台静默刷新；禁用不影响手动刷新和到期前自动使用重置卡。应用驻留菜单栏时仍可刷新，电脑需保持唤醒。").font(.caption).foregroundStyle(.secondary)
+            Toggle("切号或重启时自动修复项目和会话显示", isOn: Binding(get: { model.state.settings.automaticSessionRepair }, set: { model.run("automaticSessionRepair", value: $0) })).disabled(model.foreground)
             Toggle("到期前自动使用重置卡", isOn: Binding(get: { model.state.settings.autoResetEnabled }, set: { model.run("autoReset", value: $0) })).disabled(model.foreground)
             Toggle("菜单栏显示剩余百分比", isOn: Binding(get: { model.state.settings.showsMenuBarPercentage }, set: { model.run("percentage", value: $0) }))
             Picker("菜单栏显示额度", selection: Binding(get: { model.state.settings.statusBarUsageWindow }, set: { model.run("statusBarUsageWindow", text: $0) })) { Text("5 小时").tag("fiveHour"); Text("7 天").tag("weekly") }

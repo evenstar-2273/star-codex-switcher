@@ -169,7 +169,7 @@ internal static class CommandCoordinationChecks
     }
     private sealed class Credits : IResetCreditService {
         public Task<ResetCreditSnapshot> ReadAsync(LoginCredential credential, CancellationToken ct) => Task.FromResult(new ResetCreditSnapshot(0, null));
-        public Task ConsumeAsync(LoginCredential credential, CancellationToken ct) => throw new Exception("Coordination tests never consume credits.");
+        public Task ConsumeAsync(LoginCredential credential, string? selectedCardId, CancellationToken ct) => throw new Exception("Coordination tests never consume credits.");
     }
     private sealed class Validator : ILoginValidator { public Task ValidateAsync(LoginCredential credential, CancellationToken ct) => Task.CompletedTask; }
 }

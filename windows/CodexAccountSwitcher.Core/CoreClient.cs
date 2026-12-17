@@ -47,6 +47,7 @@ public sealed class CoreClient : IAccountClient, IAsyncDisposable
         }
         SecureFiles.RejectLinks(dataPath); SecureFiles.RejectLinks(activeHome);
         profilesPath = Path.Combine(dataPath, "accounts");
+        NativeCreditsFactory = () => new OfficialResetCredits(dataPath: dataPath);
         activeCredentialPath = Path.Combine(activeHome, "auth.json");
         this.desktop = desktop ?? new DesktopController(ct => DesktopController.DiscoverAsync(null, ct));
         this.openBrowser = openBrowser ?? OpenBrowserAsync;
@@ -197,14 +198,14 @@ public sealed class CoreClient : IAccountClient, IAsyncDisposable
                             remainingPercent = remaining, resetsAt = WireDate(resets),
                             fiveHourRemainingPercent = usage.FiveHourRemainingPercent, fiveHourResetsAt = WireDate(usage.FiveHourResetsAt),
                             resetCreditsRemaining = credits?.AvailableCount,
-                            resetCredits = credits?.Credits?.Select(c => new { id = c.Id, status = c.Status, resetType = c.ResetType, expiresAt = WireDate(c.ExpiresAt) })
+                            resetCredits = (credits?.PendingCardId == null ? credits?.Credits : null)?.Select(c => new { id = c.Id, status = c.Status, resetType = c.ResetType, expiresAt = WireDate(c.ExpiresAt) })
                         });
                     }
                     break;
                 case "consumeAccountCredit":
                     var target = LoginCredential.Read(Path.Combine(ProfilePath(message), "auth.json"));
                     using (var credits = NativeCreditsFactory())
-                        await credits.ConsumeAsync(target, message.GetProperty("creditID").GetString(), message.GetProperty("requestID").GetString()!, cancellation.Token);
+                        await credits.RedeemAsync(target, message.GetProperty("creditID").GetString(), message.GetProperty("requestID").GetString() ?? "", cancellation.Token);
                     break;
                 case "openBrowser":
                     var url = new Uri(message.GetProperty("url").GetString()!);

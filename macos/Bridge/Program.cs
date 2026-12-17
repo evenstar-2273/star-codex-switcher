@@ -16,7 +16,7 @@ internal static class Program
     private static GuardedAccountClient? client;
     private static readonly TaskCompletionSource Initialized = new();
     private static readonly TaskCompletionSource Closed = new();
-    private static readonly HashSet<string> Commands = new(["refresh", "refreshQuiet", "add", "cancelAdd", "register", "switch", "restart", "remove", "resetQuota", "dismissError", "quotaRefreshInterval", "autoReset", "fiveHour", "language", "percentage", "statusBarUsageWindow"]);
+    private static readonly HashSet<string> Commands = new(["refresh", "refreshQuiet", "add", "cancelAdd", "register", "switch", "restart", "remove", "switchWait", "switchCancel", "switchNow", "automaticSessionRepair", "dismissError", "quotaRefreshInterval", "autoReset", "fiveHour", "language", "percentage", "statusBarUsageWindow"]);
 
     public static int Main(string[] args)
     {
@@ -96,6 +96,8 @@ internal static class Program
                 if (!Enum.TryParse<AccountExportFormat>(request.GetProperty("format").GetString(), out var format) || !Enum.IsDefined(format)) throw new IOException("不支持此导出格式。");
                 var content = client!.ExportAccount(accountID ?? throw new IOException("请选择账号。"), format);
                 result = new { content, preview = AccountExport.Preview(content) };
+            } else if (command == "resetQuota" && accountID is { } target && request.TryGetProperty("text", out var card)) {
+                await client!.ResetCardAsync(target, card.GetString() ?? "");
             } else if (Commands.Contains(command)) {
                 await client!.CommandAsync(command, accountID,
                     request.TryGetProperty("value", out var value) ? value.GetBoolean() : null,

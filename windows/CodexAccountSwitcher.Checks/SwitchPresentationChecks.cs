@@ -6,6 +6,7 @@ internal static class SwitchPresentationChecks
     {
         foreach (var fail in new[] { false, true }) await VerifyAsync(fail);
         await RestartAsync();
+        await TaskGuardAsync();
         Console.WriteLine("PASS: switch presentation retains plan, verified expiry, quota and reset expiry during success/failure and delayed rereads; changed credentials invalidate only their own account.");
     }
     private static void Check(bool value, string message) { if (!value) throw new Exception(message); }
@@ -90,7 +91,7 @@ internal static class SwitchPresentationChecks
     private sealed class Credits(DateTimeOffset until) : IResetCreditService
     {
         public Task<ResetCreditSnapshot> ReadAsync(LoginCredential credential, CancellationToken ct) => Task.FromResult(new ResetCreditSnapshot(2, until));
-        public Task ConsumeAsync(LoginCredential credential, CancellationToken ct) => throw new Exception("No real resets in fixture.");
+        public Task ConsumeAsync(LoginCredential credential, string? selectedCardId, CancellationToken ct) => throw new Exception("No real resets in fixture.");
     }
     private sealed class Subscription(DateTimeOffset until) : ISubscriptionReader
     {
@@ -101,6 +102,41 @@ internal static class SwitchPresentationChecks
             return new SubscriptionLookup(credential.AccountID, "pro", until, "subscriptions");
         }
     }
+    private const string Started = """{"type":"event_msg","payload":{"type":"task_started","turn_id":"turn"}}""" + "\n";
+    private const string Ended = """{"type":"event_msg","payload":{"type":"task_complete","turn_id":"turn"}}""" + "\n";
+    private static async Task TaskGuardAsync()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "star-task-" + Guid.NewGuid());
+        var sessions = Directory.CreateDirectory(Path.Combine(root, "sessions")).FullName;
+        var path = Path.Combine(sessions, "active.jsonl");
+        var other = Path.Combine(sessions, "other.jsonl");
+        try {
+            var guard = new SwitchTaskGuard(root, TimeSpan.FromMilliseconds(20));
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+            Check(guard.Inspect(default) == SwitchTaskGuard.Activity.Idle, "New computer, no sessions.");
+            File.WriteAllText(path, Started + new string(' ', 100000) + "\n");
+            File.WriteAllText(other, Started + Ended);
+            Check(guard.Inspect(default) == SwitchTaskGuard.Activity.Busy, "One active session protects the desktop even across read blocks.");
+            try { await guard.CheckAgainAsync(default); throw new Exception("A new task during validation was ignored."); } catch (IOException) { }
+            Check(await guard.ConfirmAsync(_ => guard.Decide("switchCancel"), false, timeout.Token) == "switchCancel", "Cancel keeps Desktop untouched.");
+            Check(await guard.ConfirmAsync(_ => guard.Decide("switchNow"), false, timeout.Token) == "switchNow", "Explicit immediate switch is honored.");
+            var waiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var wait = guard.ConfirmAsync(p => {
+                if (p.Activity == "prompt") guard.Decide("switchWait");
+                if (p.Activity == "waiting") waiting.TrySetResult();
+            }, true, timeout.Token);
+            await waiting.Task.WaitAsync(timeout.Token);
+            File.WriteAllText(other, Started);
+            File.AppendAllText(path, Ended);
+            await Task.Delay(110);
+            Check(!wait.IsCompleted, "Waiting must include other tasks started while waiting.");
+            File.AppendAllText(other, Ended.Replace("task_complete", "turn_aborted"));
+            Check(await wait == "idle", "Two idle samples release the wait after task completion and abort.");
+            File.AppendAllText(path, "{");
+            Check(guard.Inspect(default) == SwitchTaskGuard.Activity.Unknown, "Incomplete last frame is not idle.");
+        } finally { SecureFiles.DeleteOwnedDirectory(Path.GetTempPath(), root); }
+    }
+
     private static async Task RestartAsync() {
         var root = Path.Combine(Path.GetTempPath(), "switcher-restart-" + Guid.NewGuid());
         var id = Guid.NewGuid(); var data = Path.Combine(root, "data"); var active = Path.Combine(root, "active");
@@ -114,12 +150,27 @@ internal static class SwitchPresentationChecks
             await using var client = new GuardedAccountClient(data, active, () => runtime, new Credits(DateTimeOffset.UtcNow.AddDays(1)),
                 (_, _) => Task.FromResult(new Usage(70, DateTimeOffset.UtcNow.AddDays(2), null, null)), new Validator(), desktop: desktop);
             await client.InitializeAsync(); await Until(() => client.State.Accounts[0].Usage != null);
+            Check(client.State.Settings.AutomaticSessionRepair, "Automatic repair defaults on.");
+            await client.CommandAsync("automaticSessionRepair", value: false);
+            await using (var reopened = new GuardedAccountClient(data, active, () => runtime, new Credits(DateTimeOffset.UtcNow),
+                (_, _) => Task.FromResult(new Usage(70, null, null, null)), new Validator(), desktop: desktop))
+                Check(!reopened.State.Settings.AutomaticSessionRepair, "Repair preference survives restart.");
+            var stateFile = Path.Combine(active, ".codex-global-state.json");
+            File.WriteAllText(stateFile, "invalid-untouched");
+            var path = Path.Combine(Directory.CreateDirectory(Path.Combine(active, "sessions")).FullName, "active.jsonl");
+            File.WriteAllText(path, Started);
+            var decision = "switchCancel";
+            client.SwitchProgressChanged += progress => { if (progress.Activity == "prompt") _ = client.CommandAsync(decision); };
+            await client.CommandAsync("restart", id).WaitAsync(TimeSpan.FromSeconds(5));
+            Check(desktop.Events.Count == 0 && !client.State.IsMutating, "Cancelling a restart must not touch the desktop.");
+            decision = "switchNow";
             var restart = client.CommandAsync("restart", id);
             await desktop.Started.Task.WaitAsync(TimeSpan.FromSeconds(3));
             Check(client.State.IsMutating && desktop.Events.SequenceEqual(new[] { "close" }), "Restart must close before opening and expose mutation state.");
             desktop.Continue.SetResult(); await restart;
             Check(desktop.Events.SequenceEqual(new[] { "close", "open" }) && !client.State.IsMutating, "Restart opens the desktop exactly once after close.");
             Check(client.State.ActiveAccountID == id && File.ReadAllBytes(saved).SequenceEqual(bytes) && File.ReadAllBytes(Path.Combine(active, "auth.json")).SequenceEqual(bytes), "Restart preserves both saved/live credentials and current account.");
+            Check(File.ReadAllText(stateFile) == "invalid-untouched", "Disabled repair never reads or alters malformed state.");
             await client.CommandAsync("restart", Guid.NewGuid());
             Check(desktop.Events.Count == 2, "A stale/non-current restart target cannot restart another account.");
         } finally { SecureFiles.DeleteOwnedDirectory(Path.GetTempPath(), root); }

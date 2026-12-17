@@ -427,7 +427,7 @@ internal static class QuotaRefreshChecks
     private sealed class Credits : IResetCreditService {
         public int Available = 2;
         public Task<ResetCreditSnapshot> ReadAsync(LoginCredential credential, CancellationToken ct) => Task.FromResult(new ResetCreditSnapshot(Available, null));
-        public Task ConsumeAsync(LoginCredential credential, CancellationToken ct) => throw new Exception("Scheduling may not spend a reset credit.");
+        public Task ConsumeAsync(LoginCredential credential, string? selectedCardId, CancellationToken ct) => throw new Exception("Scheduling may not spend a reset credit.");
     }
     private sealed class Validator : ILoginValidator { public Task ValidateAsync(LoginCredential credential, CancellationToken ct) => Task.CompletedTask; }
     private sealed class NoSubscription : ISubscriptionReader {

@@ -5,7 +5,8 @@ namespace CodexAccountSwitcher.Core;
 
 // The host pauses usage refreshes before invoking these desktop callbacks.
 // Keep the Windows safety boundary here so both checks surround its credential commit.
-public sealed class GuardedSwitch(string targetHome, string activeHome, ILoginValidator validator, IDesktopOperations desktop, Action<SwitchProgress>? progress = null)
+public sealed class GuardedSwitch(string targetHome, string activeHome, ILoginValidator validator, IDesktopOperations desktop, Action<SwitchProgress>? progress = null,
+    bool automaticSessionRepair = true, Func<CancellationToken, Task>? beforeClose = null)
     : IDesktopOperations, IDisposable
 {
     private byte[]? original;
@@ -23,6 +24,7 @@ public sealed class GuardedSwitch(string targetHome, string activeHome, ILoginVa
         var targetPath = Path.Combine(targetHome, "auth.json");
         var target = LoginCredential.Read(targetPath);
         await validator.ValidateAsync(target, cancellationToken);
+        if (beforeClose != null) await beforeClose(cancellationToken);
         if (!CryptographicOperations.FixedTimeEquals(SHA256.HashData(target.Bytes), SHA256.HashData(LoginCredential.Read(targetPath).Bytes)))
             throw new IOException("验证期间账号凭据发生变化，请重试。 / Credentials changed during validation.");
         targetAccount = target.AccountID;
@@ -57,12 +59,14 @@ public sealed class GuardedSwitch(string targetHome, string activeHome, ILoginVa
         var active = LoginCredential.Read(Path.Combine(activeHome, "auth.json"));
         if (active.AccountID != targetAccount) throw new IOException("写入后账号身份不一致；取消启动。 / Account changed during handoff.");
         await validator.ValidateAsync(active, cancellationToken);
-        repair = new SessionVisibilityRepair(activeHome, cancellationToken);
-        await Task.Run(() => repair.Apply(active, progress), cancellationToken);
+        if (automaticSessionRepair) {
+            repair = new SessionVisibilityRepair(activeHome, cancellationToken);
+            await Task.Run(() => repair.Apply(active, progress), cancellationToken);
+        }
         progress?.Invoke(new(88, "正在启动 Codex…"));
         await desktop.OpenAsync(cancellationToken);
         OpenSucceeded = true;
-        progress?.Invoke(new(100, "账号切换完成，Codex 已启动。", repair.ProjectNotice));
+        progress?.Invoke(new(100, "账号切换完成，Codex 已启动。", repair?.ProjectNotice ?? (automaticSessionRepair ? null : SessionVisibilityRepair.DisabledNotice)));
     }
 
     // Caller must stop the host first, preventing background sync from racing restoration.

@@ -362,7 +362,7 @@ internal static class SubscriptionChecks
     }
     private sealed class Credits : IResetCreditService {
         public Task<ResetCreditSnapshot> ReadAsync(LoginCredential credential, CancellationToken ct) => Task.FromResult(new ResetCreditSnapshot(2, Now.AddDays(3)));
-        public Task ConsumeAsync(LoginCredential credential, CancellationToken ct) => throw new Exception("Subscription tests must not consume credits.");
+        public Task ConsumeAsync(LoginCredential credential, string? selectedCardId, CancellationToken ct) => throw new Exception("Subscription tests must not consume credits.");
     }
     private sealed class Validator : ILoginValidator { public Task ValidateAsync(LoginCredential credential, CancellationToken ct) => Task.CompletedTask; }
     private static async Task Until(Func<bool> condition) {

@@ -38,6 +38,25 @@ internal static class SessionVisibilityChecks
                     ["local-projects"] = new JsonObject { ["cloud-b"] = new JsonObject { ["chatGptBacking"] = new JsonObject(), ["rootPaths"] = new JsonArray("D:\\Other") } }
                 } }
             } };
+            var backed = (JsonObject)state.DeepClone();
+            backed["local-projects"]!["local-a"]!["private"] = "source-account";
+            backed[ProjectAccountState.Assign]!["wrong-directory"] = new JsonObject { ["projectKind"] = "local", ["projectId"] = "local-a" };
+            var marked = new ProjectAccountState.Project("registry-project", new JsonObject { ["codex.chatGptBacking"] = new JsonObject() }, [@"D:\Work"]);
+            var backedThreads = new[] { new ProjectAccountState.Thread("main", marked.Id, @"D:\Work", true, null),
+                new ProjectAccountState.Thread("inferred", marked.Id, @"D:\Work", true, null),
+                new ProjectAccountState.Thread("wrong-directory", marked.Id, @"D:\Other", true, null) };
+            var prepared = ProjectAccountState.Prepare(backed, bOwner, active, [marked], backedThreads);
+            Check(prepared["local-projects"]?["local-a"]?["name"]?.GetValue<string>() == "工作项目" &&
+                prepared[ProjectAccountState.Assign]?["main"]?["projectId"]?.GetValue<string>() == "local-a",
+                "Local project with Desktop backing requires verified mapping, directory and explicit thread assignment.");
+            Check(prepared[ProjectAccountState.Assign]?["inferred"] == null && prepared[ProjectAccountState.Assign]?["wrong-directory"] == null &&
+                prepared["local-projects"]?["local-a"]?["private"] == null && prepared["project-appearances"]?["local-a"] == null,
+                "No inferred threads, cross-account presentation or unrelated metadata for backed projects.");
+            var repeated = ProjectAccountState.Prepare(prepared, bOwner, active, [marked], backedThreads);
+            Check(JsonNode.DeepEquals(prepared["local-projects"], repeated["local-projects"]), "Repeated repair cannot duplicate a backed project.");
+            backed.Remove(ProjectAccountState.Map);
+            Check(ProjectAccountState.Prepare(backed, bOwner, active, [marked], backedThreads)["local-projects"]?["local-a"] == null,
+                "Same folder without an exact mapping is insufficient.");
             var statePath = Path.Combine(active, ".codex-global-state.json");
             var original = JsonSerializer.SerializeToUtf8Bytes(state); File.WriteAllBytes(statePath, original);
             File.WriteAllText(statePath + ".bak", "PRESERVE-OFFICIAL-BACKUP");

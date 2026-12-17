@@ -7,13 +7,14 @@ using System.Text.RegularExpressions;
 
 namespace CodexAccountSwitcher.Core;
 
-public sealed record SwitchProgress(int Percent, string Message, string? Notice = null);
+public sealed record SwitchProgress(int Percent, string Message, string? Notice = null, string? Activity = null);
 public interface ISwitchProgressSource { event Action<SwitchProgress>? SwitchProgressChanged; }
 
 // Local launch maintenance. Apply only after Desktop stops and target
 // credentials are committed. Keep rollback information in memory until launch succeeds.
 internal sealed class SessionVisibilityRepair : IDisposable
 {
+    internal const string DisabledNotice = "已按设置跳过本地项目和会话显示修复。";
     private readonly string home;
     private readonly List<DatabaseEdit> edits = [];
     private readonly List<TimeEdit> times = [];

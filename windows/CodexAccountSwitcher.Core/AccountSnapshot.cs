@@ -7,7 +7,7 @@ public sealed record Profile(Guid Id, string DisplayName, string? Email);
 public sealed record QuotaWindow(long Seconds, int RemainingPercent, DateTimeOffset? ResetsAt);
 public sealed record Usage(int? RemainingPercent, DateTimeOffset? ResetsAt,
     int? FiveHourRemainingPercent, DateTimeOffset? FiveHourResetsAt, int? ResetCreditsRemaining = null,
-    DateTimeOffset? ResetCreditsExpireAt = null, string? PlanType = null, QuotaWindow[]? Windows = null, BankedCredit[]? ResetCards = null)
+    DateTimeOffset? ResetCreditsExpireAt = null, string? PlanType = null, QuotaWindow[]? Windows = null, BankedCredit[]? ResetCards = null, string? PendingCardId = null)
 {
     public IEnumerable<QuotaWindow> DisplayWindows()
     {
@@ -27,7 +27,8 @@ public sealed record AccountRow(Profile Profile, string Initials, Usage? Usage, 
     string UsageStatus = "loaded", SubscriptionSnapshot? Subscription = null, string? PlanType = null,
     string SubscriptionStatus = "unverified", string? SubscriptionError = null);
 public sealed record Preferences(string Language = "system", bool ShowsMenuBarPercentage = true, bool ShowsFiveHourUsage = false,
-    string StatusBarUsageWindow = "fiveHour", bool AutoResetEnabled = false, int QuotaRefreshIntervalMinutes = 5);
+    string StatusBarUsageWindow = "fiveHour", bool AutoResetEnabled = false, int QuotaRefreshIntervalMinutes = 5,
+    bool AutomaticSessionRepair = true);
 public sealed record AccountSnapshot(AccountRow[] Accounts, Guid? ActiveAccountID, Preferences Settings,
     bool IsMutating, bool IsAddingAccount, bool ActiveIdentityConfirmed, string? Error, Dictionary<string, string> Strings,
     long UsageRefreshRevision = 0)

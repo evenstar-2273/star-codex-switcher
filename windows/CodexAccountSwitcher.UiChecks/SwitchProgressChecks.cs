@@ -32,6 +32,14 @@ internal static class SwitchProgressChecks
                 Pump(); var panel = All<SwitchProgressPanel>(window).Single();
                 Check(panel.Visibility == Visibility.Visible && panel.Running && window.IsBusy && !window.PageScrollViewer.IsEnabled, "Switch opens blocking overlay before the backend acknowledges mutation");
                 Check(All<ProgressBar>(panel).Single().IsIndeterminate, "Waiting stage is indeterminate, not a fake download percentage");
+                client.Report(new(8, "检测到 Codex 可能还有未完成的任务。", Activity: "prompt")); Pump();
+                var actions = All<Button>(panel).Where(b => b.IsVisible).ToArray();
+                Check(actions.Length == 3 && actions.All(b => b.IsEnabled), "Busy task prompt offers wait, immediate switch and cancel.");
+                Capture(window, Path.Combine(output, dark ? "switch-task-dark.png" : "switch-task-light-narrow.png"));
+                actions.Single(b => (string)b.Content == "等待任务完成后切换").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Check(client.Decision == "switchWait", "Wait click bypasses the busy foreground command.");
+                client.Report(new(8, "正在等待 Codex 空闲…", Activity: "waiting")); Pump();
+                Check(All<Button>(panel).Count(b => b.IsVisible && b.IsEnabled) == 2, "Cancel and proceed stay available while waiting.");
                 client.Report(new(58, "正在恢复本地项目分组…")); Pump();
                 Check(All<TextBlock>(panel).Any(text => text.Text == "正在恢复本地项目分组…") && All<ProgressBar>(panel).Single().Value == 58, "Actual backend progress reaches the popup");
                 Check(All<Border>(panel).Any(border => border.Background is SolidColorBrush brush && brush.Color.A == 255), "Popup has opaque themed surface over dimmed owner");
@@ -97,6 +105,7 @@ internal static class SwitchProgressChecks
         var encoder = new PngBitmapEncoder(); encoder.Frames.Add(BitmapFrame.Create(image)); using var stream = File.Create(path); encoder.Save(stream);
     }
     private sealed class Client : IAccountClient, ISwitchProgressSource {
+        public string? Decision;
         public Guid ID = Guid.NewGuid();
         public event Action? Changed;
         public event Action<SwitchProgress>? SwitchProgressChanged;
@@ -104,7 +113,7 @@ internal static class SwitchProgressChecks
         public AccountSnapshot State { get; private set; } = AccountSnapshot.Empty with { Settings = new("simplifiedChinese") };
         public Client() { State = State with { Accounts = [new(new(ID, "本地测试", "fixture@example.test"), "F", new(70, DateTimeOffset.Now.AddDays(3), 90, DateTimeOffset.Now.AddHours(2)), null)] }; }
         public Task CommandAsync(string command, Guid? accountID = null, bool? value = null, string? language = null) {
-            if (command != "switch") return Task.CompletedTask;
+            if (command != "switch") { Decision = command; return Task.CompletedTask; }
             State = State with { Error = null }; Changed?.Invoke(); pending = new(TaskCreationOptions.RunContinuationsAsynchronously); return pending.Task;
         }
         public void Report(SwitchProgress progress) => SwitchProgressChanged?.Invoke(progress);

@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using CodexAccountSwitcher.Core;
 
 internal static class MacStorageChecks
@@ -33,6 +34,19 @@ internal static class MacStorageChecks
             Rejected(() => SecureFiles.DeleteOwnedDirectory(root, root));
             var emptyHome = Path.Combine(root, "fresh"); SecureFiles.CreatePrivateDirectory(emptyHome);
             var target = Identity();
+            var local = "/Users/fixture/Work";
+            var scopes = new JsonObject {
+                [ProjectAccountState.Scopes] = new JsonObject { ["owner"] = "old", ["inactive"] = new JsonObject() },
+                ["local-projects"] = new JsonObject { ["local"] = new JsonObject { ["rootPaths"] = new JsonArray(local), ["name"] = "Work", ["private"] = "old" } },
+                [ProjectAccountState.Map] = new JsonObject { ["local:" + emptyHome] = new JsonObject { ["local"] = "server" } },
+                [ProjectAccountState.Assign] = new JsonObject { ["chat"] = new JsonObject { ["projectKind"] = "local", ["projectId"] = "local" } }
+            };
+            var prepared = ProjectAccountState.Prepare(scopes, "new", emptyHome,
+                [new("server", new JsonObject { ["codex.chatGptBacking"] = new JsonObject() }, [local])],
+                [new("chat", "server", local, true, null), new("unknown", "server", local, true, null)]);
+            Check(prepared[ProjectAccountState.Assign]?["chat"]?["projectId"]?.GetValue<string>() == "local" &&
+                prepared[ProjectAccountState.Assign]?["unknown"] == null && prepared["local-projects"]?["local"]?["private"] == null,
+                "Only verified local projects and explicitly assigned threads survive backing metadata changes");
             using (var repair = new SessionVisibilityRepair(emptyHome, default)) { repair.Apply(target, null); Check(repair.RepairedThreads == 0, "A new computer needs no existing database"); }
             Check(!Directory.EnumerateFileSystemEntries(emptyHome).Any(), "No phantom state is generated on fresh install");
             var dbPath = Path.Combine(emptyHome, "state_5.sqlite"); File.WriteAllBytes(dbPath, []);
