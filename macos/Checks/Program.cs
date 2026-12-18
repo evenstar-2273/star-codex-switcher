@@ -2,6 +2,7 @@ using CodexAccountSwitcher.Core;
 
 if (args.FirstOrDefault() == "app-server") { await RpcFixture.RunAsync(); return 0; }
 if (args.FirstOrDefault() == "portable") {
+    await AntigravityBridgeChecks.RunAsync();
     if (await QuotaNetworkChecks.RunAsync() != 0 || await PlanChecks.RunAsync() != 0 || AccountExportChecks.Run() != 0) return 1;
     return await NativeAuthorizationChecks.RunAsync(null);
 }

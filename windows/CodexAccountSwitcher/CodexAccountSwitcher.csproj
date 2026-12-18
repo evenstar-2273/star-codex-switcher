@@ -16,6 +16,7 @@
   <ItemGroup>
     <ProjectReference Include="../CodexAccountSwitcher.Core/CodexAccountSwitcher.Core.csproj" />
     <Resource Include="../../assets/star-codex-switcher-logo.png" Link="logo.png" />
+    <Resource Include="../../resources/platforms/*.png" Link="platforms/%(Filename)%(Extension)" />
     <Resource Include="app.ico" />
     <Resource Include="tray-light.ico" />
     <Resource Include="tray-dark.ico" />

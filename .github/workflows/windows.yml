@@ -84,6 +84,14 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Switch progress dialog checks failed.' }
           dotnet run --project windows/CodexAccountSwitcher.UiChecks -c Release -- --test-account-actions ./windows/artifacts/ui
           if ($LASTEXITCODE -ne 0) { throw 'Account action and reset presentation checks failed.' }
+      - name: Check Antigravity account management
+        timeout-minutes: 5
+        shell: pwsh
+        run: |
+          dotnet run --project windows/CodexAccountSwitcher.Checks -c Release -- antigravity
+          if ($LASTEXITCODE -ne 0) { throw 'Antigravity account checks failed.' }
+          dotnet run --project windows/CodexAccountSwitcher.UiChecks -c Release -- --test-antigravity ./windows/artifacts/ui/antigravity
+          if ($LASTEXITCODE -ne 0) { throw 'Antigravity overview checks failed.' }
       - name: Check plan metadata
         timeout-minutes: 5
         shell: pwsh

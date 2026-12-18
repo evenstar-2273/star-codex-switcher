@@ -298,6 +298,7 @@ public partial class App : Application
         exiting = true; updates?.Stop();
         activationListener?.Unregister(null);
         installerListener?.Unregister(null);
+        if (window != null) await window.StopAntigravityAsync();
         if (client != null) { client.Changed -= RefreshTray; await client.DisposeAsync(); }
         window?.CloseForExit();
         Shutdown();

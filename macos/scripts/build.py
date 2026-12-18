@@ -121,6 +121,8 @@ def main():
             name = f"icon_{size}x{size}{'@2x' if scale == 2 else ''}.png"
             run("sips", "-z", size * scale, size * scale, ROOT / "assets/star-codex-switcher-logo.png", "--out", iconset / name, capture=True)
     run("iconutil", "-c", "icns", iconset, "-o", resources / "AppIcon.icns")
+    for name in ["codex.png", "antigravity.png"]:
+        shutil.copy2(ROOT / "resources/platforms" / name, resources / name)
     for name in ["LICENSE", "THIRD_PARTY_NOTICES.md"]:
         source = ROOT / name
         if source.is_file():

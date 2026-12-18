@@ -14,6 +14,7 @@ internal static class Program
     private static int platformId;
     private static string accent = "purple";
     private static GuardedAccountClient? client;
+    private static AntigravityBridge? antigravity;
     private static readonly TaskCompletionSource Initialized = new();
     private static readonly TaskCompletionSource Closed = new();
     private static readonly HashSet<string> Commands = new(["refresh", "refreshQuiet", "add", "cancelAdd", "register", "switch", "restart", "remove", "switchWait", "switchCancel", "switchNow", "automaticSessionRepair", "dismissError", "quotaRefreshInterval", "autoReset", "fiveHour", "language", "percentage", "statusBarUsageWindow"]);
@@ -53,6 +54,7 @@ internal static class Program
         if (!File.Exists(host)) throw new IOException("账号运行组件缺失，请重新安装应用。");
         var active = SecureFiles.ResolveStorageRoot(Environment.GetEnvironmentVariable("CODEX_HOME") ?? Path.Combine(home, ".codex"));
         client = new GuardedAccountClient(host, data, active, desktop: new Desktop(), authorizationAccentPreference: () => accent);
+        antigravity = new AntigravityBridge(data);
         client.Changed += Snapshot; client.SwitchProgressChanged += progress => Send(new { kind = "progress", progress });
         var context = SynchronizationContext.Current!;
         _ = Task.Run(async () => {
@@ -68,6 +70,7 @@ internal static class Program
         });
         await client.InitializeAsync(); Initialized.TrySetResult(); Snapshot();
         await Closed.Task;
+        await antigravity.StopAsync();
         foreach (var reply in PlatformReplies.Values) reply.TrySetCanceled();
         await client.DisposeAsync();
     }
@@ -88,6 +91,19 @@ internal static class Program
             if (!Requests.Add(id)) return; // The original request owns this correlation ID.
             ownsRequest = true;
             await Initialized.Task;
+            if (command == "antigravity") {
+                try {
+                    var accounts = await antigravity!.ExecuteAsync(request);
+                    Send(new { kind = "completed", id, result = accounts });
+                } catch (AgException ex) {
+                    Send(new { kind = "completed", id, error = ex.Message });
+                } catch (OperationCanceledException) {
+                    Send(new { kind = "completed", id, error = "已取消操作。" });
+                } catch {
+                    Send(new { kind = "completed", id, error = "Antigravity 账号操作未完成，请重试。" });
+                }
+                return;
+            }
             var accountID = request.TryGetProperty("accountID", out var account) && account.ValueKind == JsonValueKind.String ? account.GetGuid() : (Guid?)null;
             object? result = null;
             if (command == "accent") { var color = request.GetProperty("text").GetString(); accent = color is "purple" or "blue" or "teal" or "orange" ? color : "purple"; }

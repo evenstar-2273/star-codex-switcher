@@ -34,7 +34,20 @@ struct MacSnapshot: Decodable {
 struct MacBadge: Decodable { let key: String; let label: String; let background: String; let foreground: String; let border: String }
 struct MacPresentation: Decodable, Identifiable { let id: UUID; let badge: MacBadge; let windows: [MacQuota]; let authenticationFailed: Bool; let error: String?; let reset: String }
 struct MacProgress: Decodable { let percent: Int; let message: String; let notice: String?; let activity: String? }
-struct MacReply: Decodable, Sendable { var content: String?; var preview: String? }
+struct MacReply: Decodable, Sendable {
+    var content: String?
+    var preview: String?
+    var accounts: [AgAccount]?
+    var message: String?
+    var cliAvailable: Bool?
+    var refreshIds: [UUID]?
+
+    func savedRefreshTargets(for action: String) -> [UUID] {
+        guard ["authorize", "import", "local"].contains(action), let refreshIds, !refreshIds.isEmpty else { return [] }
+        let requested = Set(refreshIds)
+        return (accounts ?? []).filter { !$0.deleted && requested.contains($0.id) }.map(\.id)
+    }
+}
 
 enum MacTime {
     static func date(_ text: String?) -> Date? {

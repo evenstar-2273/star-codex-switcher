@@ -14,6 +14,14 @@ final class MacModel: ObservableObject {
     @Published var feedback: [UUID: String] = [:]
     @Published var progress: MacProgress?
     @Published var switching: UUID?
+    @Published var showAntigravity = false
+    @Published private(set) var agAccounts: [AgAccount] = []
+    @Published private(set) var agCliAvailable = true
+    @Published private(set) var agOperation: String?
+    @Published private(set) var agRefreshes = Set<UUID>()
+    private var queuedAgRefreshes = Set<UUID>()
+    @Published var agMessage: String?
+    @Published var agError: String?
     @Published var order: [String] = UserDefaults.standard.stringArray(forKey: "accountOrder") ?? []
     @Published var accent = UserDefaults.standard.string(forKey: "accent") ?? "purple"
     @Published var theme = UserDefaults.standard.string(forKey: "theme") ?? "system"
@@ -25,7 +33,8 @@ final class MacModel: ObservableObject {
     private var reader: Task<Void, Never>?
     private var progressDismissal: Task<Void, Never>?
     private var updaterObservation: AnyCancellable?
-    var foreground: Bool { state.isMutating || state.isAddingAccount || updater.isInstalling }
+    private var accountOperation: Bool { state.isMutating || state.isAddingAccount || agOperation != nil }
+    var foreground: Bool { accountOperation || updater.isInstalling }
     var trayPercent: Int? {
         guard let id = state.activeAccountID, let windows = presentation[id]?.windows else { return nil }
         let seconds = state.settings.statusBarUsageWindow == "weekly" ? 604800 : 18000
@@ -59,18 +68,84 @@ final class MacModel: ObservableObject {
     private func write(_ message: [String: Any]) throws {
         guard let input else { throw MacFailure(message: "账号服务尚未启动。") }
         do {
-            var data = try JSONSerialization.data(withJSONObject: message); data.append(10); try input.write(contentsOf: data)
+            var data = try JSONSerialization.data(withJSONObject: message)
+            guard data.count <= 8 * 1024 * 1024 else { throw MacFailure(message: "导入内容过大，请分批导入。") }
+            data.append(10); try input.write(contentsOf: data)
+        } catch let failure as MacFailure {
+            throw failure
         } catch { throw MacFailure(message: "账号服务连接已中断，请重新打开应用。") }
     }
     func request(_ command: String, account: UUID? = nil, text: String? = nil, value: Bool? = nil, format: String? = nil) async throws -> MacReply {
-        nextID += 1; let id = nextID
-        var message: [String: Any] = ["id": id, "command": command]
+        var message: [String: Any] = ["command": command]
         if let account { message["accountID"] = account.uuidString }; if let text { message["text"] = text }
         if let value { message["value"] = value }; if let format { message["format"] = format }
+        return try await send(message)
+    }
+    private func send(_ fields: [String: Any]) async throws -> MacReply {
+        nextID += 1; let id = nextID
+        var message = fields; message["id"] = id
         return try await withCheckedThrowingContinuation { continuation in
             pending[id] = continuation
             do { try write(message) } catch { pending.removeValue(forKey: id)?.resume(throwing: error) }
         }
+    }
+    private func refreshSavedAccounts(_ ids: [UUID]) {
+        guard !ids.isEmpty else { return }
+        Task { [weak self] in
+            // Saving already succeeded. Quota failures belong on the cards, not in the add dialog.
+            _ = try? await self?.agRequest("refresh", ids: ids, background: true)
+        }
+    }
+
+    @discardableResult
+    func agRequest(_ action: String, ids: [UUID] = [], text: String? = nil, background: Bool = false) async throws -> String? {
+        guard ready else { throw MacFailure(message: "账号服务尚未就绪，请稍后重试。") }
+        var request: [String: Any] = ["command": "antigravity", "action": action]
+        if action != "installCli" { request["ids"] = ids.map(\.uuidString) }
+        if let text { request["text"] = text }
+        if action == "cancel" { _ = try await send(request); return nil }
+        let refreshing = action == "refresh"
+        let quiet = refreshing && background
+        guard !foreground || quiet else { throw MacFailure(message: "请等待当前账号操作完成。") }
+        var targets = Set(ids)
+        if refreshing {
+            // A request already in flight may use the credentials from before reauthorization.
+            if quiet { queuedAgRefreshes.formUnion(targets.intersection(agRefreshes)) }
+            targets.subtract(agRefreshes)
+            guard !targets.isEmpty else { return nil }
+            request["ids"] = targets.map(\.uuidString)
+            agRefreshes.formUnion(targets)
+        } else {
+            agOperation = action
+            updater.accountOperationInProgress = true
+        }
+        if !quiet { agError = nil; agMessage = nil }
+        defer {
+            if refreshing {
+                agRefreshes.subtract(targets)
+                let next = queuedAgRefreshes.intersection(targets)
+                queuedAgRefreshes.subtract(next)
+                refreshSavedAccounts(Array(next))
+            } else { agOperation = nil; updater.accountOperationInProgress = accountOperation }
+        }
+        let reply: MacReply
+        do { reply = try await send(request) }
+        catch {
+            // A switch can discover a revoked login, and a cancelled browser flow may already have saved a login.
+            if ["switch", "authorize", "import", "local", "installCli"].contains(action) {
+                if let latest = try? await send(["command": "antigravity", "action": "list", "ids": [String]()]) {
+                    agAccounts = latest.accounts ?? agAccounts
+                    if let available = latest.cliAvailable { agCliAvailable = available }
+                }
+            }
+            throw error
+        }
+        guard let accounts = reply.accounts else { throw MacFailure(message: "账号列表无法读取，请重试。") }
+        agAccounts = accounts
+        if let available = reply.cliAvailable { agCliAvailable = available }
+        if !refreshing { agMessage = reply.message }
+        refreshSavedAccounts(reply.savedRefreshTargets(for: action))
+        return reply.content
     }
     func run(_ command: String, account: UUID? = nil, text: String? = nil, value: Bool? = nil) {
         Task {
@@ -107,7 +182,7 @@ final class MacModel: ObservableObject {
                 state = try decode(message["state"]!, as: MacSnapshot.self)
                 let rows = try decode(message["presentation"]!, as: [MacPresentation].self)
                 presentation = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, $0) }); ready = true
-                updater.accountOperationInProgress = state.isMutating || state.isAddingAccount
+                updater.accountOperationInProgress = accountOperation
                 if first { run("accent", text: accent) }
                 if first && CommandLine.arguments.contains("--smoke-test") { finishSmokeCheck() }
             case "completed":
@@ -148,7 +223,10 @@ final class MacModel: ObservableObject {
               URL(fileURLWithPath: report).deletingLastPathComponent() == root else { return }
         Task {
             try? await Task.sleep(for: .seconds(2))
-            let result: [String: Any] = ["ready": ready, "accounts": state.accounts.count, "backendPID": process?.processIdentifier ?? 0, "error": (state.error ?? error) as Any? ?? NSNull()]
+            do { try await agRequest("list") }
+            catch { agError = error.localizedDescription }
+            let result: [String: Any] = ["ready": ready, "accounts": state.accounts.count, "antigravity": agAccounts.count,
+                                         "backendPID": process?.processIdentifier ?? 0, "error": (state.error ?? error ?? agError) as Any? ?? NSNull()]
             if let bytes = try? JSONSerialization.data(withJSONObject: result) { try? bytes.write(to: URL(fileURLWithPath: report), options: .atomic) }
             NSApp.terminate(nil)
         }

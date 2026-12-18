@@ -7,6 +7,13 @@ if (args.FirstOrDefault() == "app-server") {
 }
 
 if (args.FirstOrDefault() == "guarded") return await GuardedChecks.RunAsync(args.ElementAtOrDefault(1));
+if (args.FirstOrDefault() == "antigravity") {
+    await AntigravityManagerChecks.RunAsync();
+    await AntigravityDesktopChecks.RunAsync();
+    await AntigravityNetworkChecks.RunAsync();
+    await AntigravityCliInstallerChecks.RunAsync();
+    return 0;
+}
 if (args.FirstOrDefault() == "session-visibility") return await SessionVisibilityChecks.RunAsync();
 if (args.FirstOrDefault() == "project-aliases") return ProjectAliasChecks.Run();
 if (args.FirstOrDefault() == "project-alias-inspect" && args.Length == 2) return ProjectAliasChecks.Inspect(Path.GetFullPath(args[1]));

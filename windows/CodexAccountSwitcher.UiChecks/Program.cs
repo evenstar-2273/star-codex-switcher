@@ -12,11 +12,15 @@ using System.Windows.Threading;
 using CodexAccountSwitcher;
 using CodexAccountSwitcher.Core;
 
-internal static class Program
+internal static partial class Program
 {
     [STAThread]
     private static int Main(string[] args)
     {
+        if (args.FirstOrDefault() == "--test-antigravity") {
+            try { AntigravityUi(Path.GetFullPath(args.ElementAtOrDefault(1) ?? ".qa/antigravity")); return 0; }
+            catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
+        }
         if (args.FirstOrDefault() == "--test-switch-progress") {
             try {
                 var app = new App(false); app.InitializeComponent(); app.ApplyPalette(true);

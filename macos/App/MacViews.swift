@@ -8,11 +8,51 @@ struct MacMainView: View {
     @State private var selection: UUID?
     @State private var deleting: MacAccount?
     var body: some View {
+        HStack(spacing: 18) {
+            VStack(spacing: 10) {
+                platformButton("Codex", antigravity: false)
+                platformButton("Antigravity", antigravity: true)
+            }.padding(7).background(.regularMaterial, in: Capsule())
+                .overlay(Capsule().stroke(.secondary.opacity(0.18)))
+                .disabled(model.agOperation == "installCli")
+            VStack(spacing: 20) {
+                MacUpdateNotice(updater: model.updater)
+                if let error = model.error ?? (model.showAntigravity ? nil : model.state.error) {
+                    HStack {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                        Text(error).textSelection(.enabled)
+                        Spacer()
+                        Button { model.error = nil; model.run("dismissError") } label: { Image(systemName: "xmark") }
+                    }.padding().background(.orange.opacity(0.15), in: RoundedRectangle(cornerRadius: 12)).foregroundStyle(.red)
+                }
+                if model.showAntigravity { AntigravityOverview(model: model) }
+                else { codexAccounts }
+            }.frame(maxWidth: .infinity, maxHeight: .infinity)
+        }.padding(20).background(Color(nsColor: .windowBackgroundColor))
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            if model.ready && !model.foreground && !model.showAntigravity { model.run("refreshQuiet") }
+        }
+        .onChange(of: model.switching) { _, target in if target != nil { model.showAntigravity = false } }
+        .modifier(CodexDialogs(model: model, panel: $panel, selection: $selection, deleting: $deleting))
+    }
+    private func platformButton(_ title: String, antigravity: Bool) -> some View {
+        let selected = model.showAntigravity == antigravity
+        return Button { model.showAntigravity = antigravity } label: {
+            Group {
+                if let url = Bundle.main.url(forResource: title.lowercased(), withExtension: "png"), let icon = NSImage(contentsOf: url) {
+                    Image(nsImage: icon).resizable().scaledToFit()
+                } else { Image(systemName: antigravity ? "sparkles" : "chevron.left.forwardslash.chevron.right").font(.title2) }
+            }.frame(width: 25, height: 25)
+                .padding(9).background(Color.white.opacity(selected ? 1 : 0.72), in: RoundedRectangle(cornerRadius: 15))
+                .overlay(RoundedRectangle(cornerRadius: 15).stroke(selected ? Color.accent(model.accent) : .clear, lineWidth: 2))
+                .opacity(selected ? 1 : 0.60)
+        }.buttonStyle(.plain).help(title).accessibilityLabel(title)
+            .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+    private var codexAccounts: some View {
         VStack(spacing: 20) {
-            MacUpdateNotice(updater: model.updater)
-            if let error = model.error ?? model.state.error { HStack { Image(systemName: "exclamationmark.triangle.fill"); Text(error).textSelection(.enabled); Spacer(); Button { model.error = nil; model.run("dismissError") } label: { Image(systemName: "xmark") } }.padding().background(.orange.opacity(0.15), in: RoundedRectangle(cornerRadius: 12)).foregroundStyle(.red) }
             HStack {
-                Text("账号").font(.largeTitle.bold()); Text("\(model.accounts.count) 个账号").foregroundStyle(.secondary)
+                Text("Codex").font(.largeTitle.bold()); Text("\(model.accounts.count) 个账号").foregroundStyle(.secondary)
                 Button { panel = "sort" } label: { Image(systemName: "arrow.up.arrow.down") }.help("账号排序")
                 Spacer()
                 Button { selection = nil; panel = "add" } label: { Label("添加账号", systemImage: "plus") }.buttonStyle(.borderedProminent).disabled(!model.ready || model.foreground)
@@ -37,10 +77,17 @@ struct MacMainView: View {
                     }
                 }.padding(2) }
             }
-        }.padding(24).background(Color(nsColor: .windowBackgroundColor))
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            if model.ready && !model.foreground { model.run("refreshQuiet") }
         }
+    }
+}
+
+private struct CodexDialogs: ViewModifier {
+    @ObservedObject var model: MacModel
+    @Binding var panel: String
+    @Binding var selection: UUID?
+    @Binding var deleting: MacAccount?
+    func body(content: Content) -> some View {
+        content
         .sheet(isPresented: Binding(get: { !panel.isEmpty }, set: { if !$0 { panel = "" } })) {
             MacPanel(model: model, panel: panel, selection: selection) { panel = "" }
         }

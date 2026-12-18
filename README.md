@@ -1,6 +1,6 @@
 # Star Codex Switcher
 
-面向 Windows 与 macOS 的 Codex 账号管理与切换工具。支持账号额度查看、JSON 导入导出，只维护 Codex 场景。
+面向 Windows 与 macOS 的 Codex 和 Antigravity 账号管理与切换工具。通过两个平台图标切换账号总览，分别管理登录信息和额度。
 
 [Windows 下载最新版](https://github.com/evenstar-2273/star-codex-switcher/releases/latest/download/Star-Codex-Switcher-Setup-x64.exe) · [Mac Apple Silicon 下载最新版](https://github.com/evenstar-2273/star-codex-switcher/releases/latest/download/Star-Codex-Switcher-macos-arm64.dmg) · [Mac Intel 下载最新版](https://github.com/evenstar-2273/star-codex-switcher/releases/latest/download/Star-Codex-Switcher-macos-x64.dmg) · [问题反馈](https://github.com/evenstar-2273/star-codex-switcher/issues) · [更新记录](CHANGELOG.md)
 
@@ -27,6 +27,14 @@
 - 添加账号时可选择浏览器授权、JSON 导入或获取本地已登录的账号；支持粘贴文本或选择官方 `auth.json` 与兼容的账号 JSON 文件，导入成功自动关闭弹窗。
 - 每张卡片的删除按钮左侧提供导出入口，默认 Star Codex Switcher 格式，也可选官方 `auth.json`、sub2api 和 CPA；支持隐藏凭据预览、复制完整 JSON 和下载文件。
 - Windows 当前用户安装，内置运行所需组件；首页检测新版后弹窗提醒，可跳过版本、暂不更新或更新并重启。
+
+## Antigravity 账号总览
+
+1. 安装 [Antigravity 桌面版](https://antigravity.google/docs/getting-started/)。本工具用官方 agy 1.5.22 或更高版本完成浏览器授权、令牌续期和额度查询。未自动识别时，可选择已有程序路径或点「一键安装」。安装前会按官方清单核对 SHA-512，只写入本工具的私有目录。
+2. 点 Antigravity 图标，选择「添加账号」和「浏览器授权」，在 Google 页面选择对应账号。也可以导入 Cockpit JSON、获取本地桌面登录文件或先填邮箱待授权。重复授权会更新同一邮箱的记录。
+3. 账号卡片按服务返回的数据展示模型额度。若显示「需网页验证」，用对应的 Google 账号打开验证页，完成后刷新该账号。没有返回链接时，请在 Antigravity 中完成验证。
+4. 切换前保存工作。确认后工具会请求退出并重新打开 Antigravity 桌面版。Windows 提示「独立登录」时，请通过切换器启动，直接打开可能使用之前的统一登录。
+5. 移入回收站仍会在本机保留凭据，彻底删除只清除本工具中的记录。导出的 JSON 包含刷新令牌，请勿分享或上传。
 
 ## 安装与使用
 

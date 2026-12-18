@@ -7,7 +7,13 @@ final class MacDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard model?.foreground != true else {
-            let alert = NSAlert(); alert.messageText = "账号操作尚未完成"; alert.informativeText = "请等待切换、重置或授权完成；也可以先取消添加账号。"; alert.runModal(); return .terminateCancel
+            let alert = NSAlert()
+            alert.messageText = "账号操作尚未完成"
+            alert.informativeText = model?.agOperation == "installCli"
+                ? "请等待 Antigravity CLI 安装完成，或先取消安装。"
+                : "请等待切换、重置或授权完成，也可以先取消添加账号。"
+            alert.runModal()
+            return .terminateCancel
         }
         model?.stop(); return .terminateNow
     }

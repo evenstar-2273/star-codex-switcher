@@ -14,7 +14,7 @@ using CodexAccountSwitcher.Core;
 
 namespace CodexAccountSwitcher;
 
-public sealed class MainWindow : Window
+public sealed partial class MainWindow : Window
 {
     private readonly IAccountClient client;
     private readonly NativeSettings native;
@@ -47,7 +47,7 @@ public sealed class MainWindow : Window
     private RefreshRotation? resetRotation;
     private QuotaRefreshSelector? quotaRefreshSelector;
     private bool layoutPending, closingForExit;
-    public bool IsBusy => switching || resetRotation != null || client.State.IsMutating || native.IsInstalling;
+    public bool IsBusy => switching || resetRotation != null || client.State.IsMutating || native.IsInstalling || agOperation != null;
     public string CurrentPage => page;
     public ScrollViewer PageScrollViewer => scroll;
     private double LayoutWidth => ActualWidth > 0 ? ActualWidth : Width;
@@ -83,9 +83,11 @@ public sealed class MainWindow : Window
         };
     }
 
-    public MainWindow(IAccountClient client, NativeSettings? native = null, Func<DateTimeOffset>? now = null)
+    public MainWindow(IAccountClient client, NativeSettings? native = null, Func<DateTimeOffset>? now = null,
+        AntigravityManager? antigravity = null)
     {
         this.client = client; this.native = native ?? new NativeSettings(); this.now = now ?? (() => DateTimeOffset.Now);
+        agManager = antigravity;
         Icon = System.Windows.Media.Imaging.BitmapFrame.Create(App.IconUri);
         Title = App.DisplayName;
         Width = Math.Min(1100, SystemParameters.WorkArea.Width - 24); Height = Math.Min(900, SystemParameters.WorkArea.Height - 24);
@@ -94,28 +96,36 @@ public sealed class MainWindow : Window
         SetResourceReference(BackgroundProperty, "Surface"); WindowStartupLocation = WindowStartupLocation.CenterScreen;
         scroll.SetResourceReference(BackgroundProperty, "Surface");
         switchProgress = new SwitchProgressPanel(() => { scroll.IsEnabled = true; Render(); }, decision => _ = client.CommandAsync(decision));
-        surface.Children.Add(scroll); surface.Children.Add(updateOverlay); surface.Children.Add(switchProgress); Content = surface;
+        var workspace = new DockPanel();
+        workspace.Children.Add(platformRail); workspace.Children.Add(scroll);
+        surface.Children.Add(workspace); surface.Children.Add(updateOverlay); surface.Children.Add(switchProgress); Content = surface;
         if (client is ISwitchProgressSource progressSource) progressSource.SwitchProgressChanged += OnSwitchProgress;
         AutomationProperties.SetName(updateOverlay, "更新遮罩");
         if (Application.Current is App application) application.UseThemeSettings(this.native);
         SizeChanged += (_, _) => {
+            if ((DockPanel.GetDock(platformRail) == Dock.Top) != TopRail) RenderPlatforms();
             if (LayoutKey == renderedLayout || layoutPending) return;
             layoutPending = true;
             Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() => { layoutPending = false; if (LayoutKey != renderedLayout) Render(); }));
         };
         presentationTimer = new DispatcherTimer { Interval = TimeSpan.FromMinutes(1) };
-        presentationTimer.Tick += (_, _) => { if (IsVisible && (page is "accounts" or "resetQuota") && !IsBusy) Render(); }; presentationTimer.Start();
+        presentationTimer.Tick += (_, _) => {
+            if (!IsVisible || IsBusy) return;
+            if (page == "antigravity") UpdateAgCards();
+            else if (page is "accounts" or "resetQuota") Render();
+        }; presentationTimer.Start();
         client.Changed += OnClientChanged; this.native.Changed += Render;
         Activated += (_, _) => EvaluateUpdatePrompt();
         IsVisibleChanged += (_, _) => EvaluateUpdatePrompt();
         StateChanged += (_, _) => EvaluateUpdatePrompt();
-        PreviewKeyDown += (_, e) => { if (e.Key == Key.Escape && !IsBusy && page != "accounts") { Navigate("accounts"); e.Handled = true; } };
+        PreviewKeyDown += (_, e) => { if (e.Key == Key.Escape && !IsBusy && page is not ("accounts" or "antigravity")) { Navigate("accounts"); e.Handled = true; } };
         Closing += (_, e) => { if (!closingForExit) { e.Cancel = true; Hide(); } };
         Closed += (_, _) => {
             presentationTimer.Stop(); client.Changed -= OnClientChanged; this.native.Changed -= Render;
             refreshRotation?.Dispose();
             foreach (var rotation in accountRefreshes.Values) rotation.Dispose();
             resetRotation?.Dispose();
+            agCancellation?.Cancel();
             if (client is ISwitchProgressSource progressSource) progressSource.SwitchProgressChanged -= OnSwitchProgress;
         };
         Render();
@@ -127,13 +137,18 @@ public sealed class MainWindow : Window
         Activate(); _ = RefreshOnOpenAsync();
     }
     private async Task RefreshOnOpenAsync() {
+        if (page == "antigravity") { await AgReload(); return; }
         if (quietRefreshPending || IsBusy || State.IsAddingAccount || closingForExit) return;
         quietRefreshPending = true;
         try { await client.CommandAsync("refreshQuiet"); }
         catch { /* Opening the window never raises a foreground query error. */ }
         finally { quietRefreshPending = false; }
     }
-    public void Navigate(string destination) { page = destination == "manage" ? "accounts" : destination; target = null; localError = null; Render(); }
+    public void Navigate(string destination) {
+        var entering = destination == "antigravity" && page != destination;
+        page = destination == "manage" ? "accounts" : destination; target = null; localError = null; Render();
+        if (entering) _ = AgReload();
+    }
     private void OnSwitchProgress(SwitchProgress progress) {
         if (!switching) return;
         if (progress.Percent == 100) switchCompleted = true;
@@ -281,6 +296,16 @@ public sealed class MainWindow : Window
         if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(new Action(Render)); return; }
         if (closingForExit) return;
         updateDialog?.RefreshState();
+        RenderPlatforms();
+        if (page == "antigravity") {
+            if (renderedPage != page) {
+                ++renderGeneration;
+                pendingScrollOffset = null; renderedPage = page;
+                scroll.Content = AgOverview(); scroll.ScrollToTop();
+            }
+            renderedLayout = LayoutKey;
+            return;
+        }
         if (target != null) {
             target = State.Accounts.FirstOrDefault(row => row.Profile.Id == target.Profile.Id);
             if (target == null) page = "accounts";

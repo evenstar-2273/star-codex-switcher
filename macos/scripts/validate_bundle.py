@@ -38,6 +38,8 @@ def validate(app, arch):
     # execute the actual backend below with SDK/runtime discovery disabled.
     assert b"System.Private.CoreLib.dll" in (backend / "StarSwitcherBridge").read_bytes(), "Bundled .NET framework missing"
     assert (contents / "Resources/AppIcon.icns").is_file()
+    for name in ["codex.png", "antigravity.png"]:
+        assert (contents / "Resources" / name).read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
     assert (contents / "Frameworks/Sparkle.framework").exists()
     root = Path(tempfile.mkdtemp(prefix="star-mac-smoke-")).resolve()
     environment = dict(os.environ)
@@ -92,7 +94,7 @@ def validate(app, arch):
         app_process.wait(timeout=5)
         raise AssertionError("Native UI startup did not complete")
     report = json.loads((root / "ui-ready.json").read_text())
-    assert report["accounts"] == 0 and report["ready"] is True and report["error"] is None
+    assert report["accounts"] == 0 and report["antigravity"] == 0 and report["ready"] is True and report["error"] is None
     deadline = time.monotonic() + 12
     while time.monotonic() < deadline:
         result = subprocess.run(["/bin/ps", "-p", str(report["backendPID"]), "-o", "stat="], capture_output=True, text=True)
