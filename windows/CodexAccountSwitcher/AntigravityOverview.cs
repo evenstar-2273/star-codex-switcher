@@ -30,13 +30,15 @@ public sealed partial class MainWindow
     private readonly Dictionary<Guid, RefreshRotation> agRequests = [];
     private readonly HashSet<Guid> agAfterLogin = [];
     private CancellationTokenSource? agCancellation;
-    private string? agOperation, agStatus, agGroup, agTag, agPlan;
-    private bool agTrash, agPrivate, agReverse, agCliAvailable, agLoaded;
+    private string? agOperation, agStatus, agProgress, agGroup, agTag, agPlan;
+    private TextBlock? agProgressText;
+    private bool agTrash, agPrivate, agReverse, agCliAvailable, agCliDismissed, agLoaded, agStatusWarning;
+    private bool agShowingAdd;
     private int agPage, agMode, agSort, agPageSize = 20;
     private string agQuery = "";
     private StackPanel? agCards;
     private TextBox? agSearch;
-    private const string CliDocs = "https://antigravity.google/docs/getting-started/?tab=cli";
+    private const string CliDocs = "https://antigravity.google/docs/install/?tab=cli";
     private AntigravityManager AgManager => agManager ??= new AntigravityManager(
         Environment.GetEnvironmentVariable("CODEX_SWITCHER_DATA_HOME") ?? App.DefaultDataDirectory);
 
@@ -94,6 +96,12 @@ public sealed partial class MainWindow
         scroll.ScrollToVerticalOffset(offset);
     }
 
+    private void AgStatus(string? message, bool warning = false)
+    {
+        agStatus = message;
+        agStatusWarning = warning;
+    }
+
     private async Task AgRun(string action, Guid[]? ids = null, string? text = null)
     {
         if (agOperation != null || closingForExit || agLifetime.IsCancellationRequested) return;
@@ -108,33 +116,54 @@ public sealed partial class MainWindow
         } else {
             agOperation = action; agCancellation = cancel;
         }
-        if (!refresh) agStatus = null;
+        if (!refresh) AgStatus(null);
         AgRender();
+        if (action is "authorize" or "import" or "local") scroll.ScrollToTop();
         string? export = null;
+        AntigravityManager? progressSource = null;
+        void Report(string message)
+        {
+            if (string.IsNullOrWhiteSpace(message)) return;
+            _ = Dispatcher.InvokeAsync(() => {
+                if (closingForExit || agCancellation != cancel || cancel.IsCancellationRequested) return;
+                agProgress = message;
+                if (agProgressText != null) agProgressText.Text = message;
+            });
+        }
         try {
+            if (action is "authorize" or "import" or "local" or "installCli") {
+                progressSource = AgManager;
+                progressSource.ProgressChanged += Report;
+            }
             var result = await AgManager.ExecuteAsync(action, refresh ? jobs : ids, text, cancel.Token);
             if (action == "export") export = result.Content;
             if (result.RefreshIds is { Length: > 0 }) agAfterLogin.UnionWith(result.RefreshIds);
             if (action is "delete" or "restore" or "purge" or "edit") agSelected.Clear();
             if (action is "local" or "authorize" or "import") AgResetFilters();
-            if (!refresh || result.Message != null) agStatus = result.Message;
+            if (!refresh || result.Message != null) AgStatus(result.Message);
             AgApply(result);
         } catch (OperationCanceledException) when (cancel.IsCancellationRequested) {
-            agStatus = action == "installCli" ? "已取消安装。" : "已停止操作，已保存的账号仍会保留。";
+            AgStatus(action switch {
+                "authorize" => "已取消授权。",
+                "installCli" => "已取消安装。",
+                _ => "已停止操作，已保存的账号仍会保留。"
+            });
             try { AgApply(await AgManager.ExecuteAsync("list")); }
-            catch { agStatus = "已停止操作，请重新打开账号总览确认保存结果。"; }
+            catch { AgStatus("已停止操作，请重新打开账号总览确认保存结果。", true); }
         } catch (Exception ex) {
-            agStatus = ex is AgException ? ex.Message : "Antigravity 操作未完成，请检查账号和本地存储。";
+            AgStatus(ex is AgException ? ex.Message : "Antigravity 操作未完成，请检查账号和本地存储。", true);
             if (action != "list") {
                 try { AgApply(await AgManager.ExecuteAsync("list")); }
                 catch { /* Keep the previous snapshot if the store cannot be read. */ }
             } else agLoaded = false;
         } finally {
+            if (progressSource != null) progressSource.ProgressChanged -= Report;
             agActive.Remove(completed); completed.TrySetResult();
             if (refresh) {
                 foreach (var id in jobs) { agRequests[id].Dispose(); agRequests.Remove(id); }
-            } else { agOperation = null; agCancellation = null; }
+            } else { agOperation = null; agCancellation = null; agProgress = null; agProgressText = null; }
             AgRender();
+            if (!refresh && agStatusWarning && page == "antigravity") scroll.ScrollToTop();
             if (page != "antigravity" && !closingForExit) Render();
         }
         if (agAfterLogin.Count > 0 && agOperation == null && !closingForExit && !agLifetime.IsCancellationRequested) {
@@ -186,31 +215,48 @@ public sealed partial class MainWindow
         var sub = Text($"   /   {(agTrash ? "回收站" : "账号总览")}  {accounts.Length}", 16, true);
         title.Children.Add(sub);
         body.Children.Add(title);
-        if (agOperation != null || agStatus != null) {
-            var note = Text(agOperation switch {
-                "authorize" => "请在浏览器中选择 Google 账号并完成授权…",
+        if (agOperation != null || (!agShowingAdd && agStatus != null)) {
+            var note = Text(agProgress ?? (agOperation switch {
+                "authorize" => "正在准备 Google 授权…",
                 "installCli" => "正在下载并校验官方 Antigravity CLI…",
                 "switch" => "正在核对账号并切换 Antigravity 桌面版…",
                 "list" => "正在读取账号…", "local" => "正在获取本地账号…", "import" => "正在验证并导入账号…",
                 null => agStatus ?? "", _ => "正在处理…"
-            }, 14);
+            }), 14);
+            if (agOperation != null) agProgressText = note;
             note.TextWrapping = TextWrapping.Wrap;
+            if (agOperation == null && agStatusWarning) note.SetResourceReference(TextBlock.ForegroundProperty, "Warning");
             var command = AgButton(agOperation == null ? "关闭提示" : "取消操作", "\uE711", () => {
-                if (agOperation != null) agCancellation?.Cancel();
-                else { agStatus = null; AgRender(); }
+                if (agOperation != null) { agProgress = "正在取消…"; agCancellation?.Cancel(); AgRender(); }
+                else { AgStatus(null); AgRender(); }
             }, agOperation == null);
-            command.IsEnabled = true;
+            command.IsEnabled = agCancellation?.IsCancellationRequested != true;
             var status = Box(agOperation is "authorize" or "import" or "local" or "installCli" or null ? Pair(note, command) : note, "SectionHeader");
             status.Padding = new Thickness(12, 8, 8, 6); status.Margin = new Thickness(0, 0, 0, 12);
             body.Children.Add(status);
         }
-        if (!agTrash && agLoaded && !agCliAvailable) {
-            var cli = new WrapPanel();
-            var hint = Text("未检测到 agy，浏览器授权和续期需要官方 CLI。", 14, true);
-            hint.Margin = new Thickness(0, 0, 12, 6); hint.TextWrapping = TextWrapping.Wrap;
-            cli.Children.Add(hint);
-            cli.Children.Add(AgButton("一键安装", "\uE896", () => AgInstallCli(), primary: true));
-            cli.Children.Add(AgButton("配置路径", "\uE8B7", AgConfigure));
+        var showQuotaTools = !agShowingAdd && agOperation is not ("authorize" or "import" or "local");
+        if (showQuotaTools && !agTrash && agLoaded && !agCliAvailable && !agCliDismissed) {
+            var description = new StackPanel { Margin = new Thickness(0, 0, 12, 6) };
+            var label = Text("推荐安装 Antigravity CLI (agy) 查询官方额度", 14, bold: true);
+            label.TextWrapping = TextWrapping.Wrap; description.Children.Add(label);
+            var hint = Text("可以跳过安装，额度仍可正常刷新。", 13, true);
+            hint.Margin = new Thickness(0, 4, 0, 0); hint.TextWrapping = TextWrapping.Wrap;
+            description.Children.Add(hint);
+            var actions = new WrapPanel { VerticalAlignment = VerticalAlignment.Center };
+            actions.Children.Add(AgButton("一键安装", "\uE896", () => AgInstallCli()));
+            actions.Children.Add(AgButton("配置路径", "\uE713", AgConfigure));
+            actions.Children.Add(AgButton("关闭安装提示", "\uE711", () => { agCliDismissed = true; AgRender(); }, true));
+            var cli = Pair(description, actions);
+            cli.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            cli.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            cli.SizeChanged += (_, _) => {
+                var stack = cli.ActualWidth < 620;
+                Grid.SetColumnSpan(description, stack ? 2 : 1);
+                Grid.SetColumn(actions, stack ? 0 : 1);
+                Grid.SetColumnSpan(actions, stack ? 2 : 1);
+                Grid.SetRow(actions, stack ? 1 : 0);
+            };
             var callout = Box(cli); callout.Padding = new Thickness(14, 11, 8, 5); callout.Margin = new Thickness(0, 0, 0, 14);
             body.Children.Add(callout);
         }
@@ -256,7 +302,8 @@ public sealed partial class MainWindow
             if (agRequests.Count > 0) AgSpin(refresh, agRequests.Values.First());
             tool.Children.Add(refresh);
             tool.Children.Add(AgButton("导出账号", "\uE898", () => AgConfirmExport(AgScope()), true));
-            tool.Children.Add(AgButton("配置 CLI 路径", "\uE713", AgConfigure, true));
+            if (showQuotaTools && (agCliAvailable || agCliDismissed))
+                tool.Children.Add(AgButton("配置 CLI 路径", "\uE713", AgConfigure, true));
         }
         tool.Children.Add(AgButton(agPrivate ? "显示邮箱" : "隐藏邮箱", agPrivate ? "\uED1A" : "\uE7B3", () => { agPrivate = !agPrivate; AgRender(); }, true));
         var tools = Box(tool); tools.Padding = new Thickness(13, 13, 6, 7);

@@ -13,6 +13,8 @@ internal static class AntigravityBridgeChecks
         static JsonElement Request(string action, Guid[] ids, string? text = null) =>
             JsonSerializer.SerializeToElement(new { command = "antigravity", action, ids, text });
 
+        Require(AgGoogleOAuth.Load().ClientId == AgGoogleOAuth.DefaultClientId);
+
         var id = Guid.NewGuid();
         var calls = 0;
         var installs = 0;
@@ -43,6 +45,25 @@ internal static class AntigravityBridgeChecks
         Require(savedJson.GetProperty("refreshIds")[0].GetGuid() == id);
         Require(savedJson.GetProperty("message").GetString() == "部分导入成功。");
         await savedBridge.StopAsync();
+        // A missing optional quota CLI must not prevent authorizing, reauthorizing or importing.
+        var timedOut = false;
+        var freshBridge = new AntigravityBridge((action, ids, text, ct) => {
+            if (action == "authorize" && !timedOut) {
+                timedOut = true;
+                throw new AgException("浏览器授权超时，请重新授权。");
+            }
+            Require((action is "authorize" or "local" or "import") && ct.CanBeCanceled);
+            return Task.FromResult(reply! with { CliAvailable = false });
+        });
+        try { await freshBridge.ExecuteAsync(Request("authorize", [])); Require(false); }
+        catch (AgException ex) { Require(ex.Message == "浏览器授权超时，请重新授权。"); }
+        foreach (var request in new[] {
+            Request("authorize", []), Request("authorize", [id]), Request("local", []), Request("import", [], "fixture@example.test")
+        }) {
+            var result = await freshBridge.ExecuteAsync(request);
+            Require(result is { CliAvailable: false } && result.Accounts.Single().Id == id);
+        }
+        await freshBridge.StopAsync();
         await bridge.ExecuteAsync(Request("edit", [id, id], """{"note":"测试"}"""));
         await bridge.ExecuteAsync(Request("cli", [], ""));
         foreach (var invalid in new[] {

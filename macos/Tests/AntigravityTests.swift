@@ -2,6 +2,32 @@ import Foundation
 import Testing
 @testable import StarCodexSwitcher
 
+@Test func agOptionalQuotaGuideOnlyResetsAfterDetection() {
+    var guide = AgCliGuide()
+    #expect(!guide.isVisible(installing: false))
+    guide.update(false)
+    #expect(guide.isVisible(installing: false))
+    guide.skip()
+    guide.update(false)
+    guide.update(nil)
+    #expect(!guide.isVisible(installing: false))
+    #expect(guide.isVisible(installing: true))
+    guide.update(true)
+    #expect(guide.available)
+    #expect(!guide.isVisible(installing: false))
+    guide.update(false)
+    #expect(guide.isVisible(installing: false))
+}
+
+@Test func agProgressDoesNotLeakIntoBackgroundRefresh() {
+    #expect(AgProgress.text(for: "authorize") == "正在准备浏览器授权…")
+    #expect(AgProgress.text(for: "import", message: "正在验证 Google 账号…") == "正在验证 Google 账号…")
+    #expect(AgProgress.text(for: "authorize", message: "等待浏览器") == "等待浏览器")
+    #expect(AgProgress.text(for: "local", message: " ") == "正在获取本地账号…")
+    #expect(AgProgress.text(for: "refresh", message: "正在准备") == nil)
+    #expect(AgProgress.text(for: nil, message: "等待浏览器") == nil)
+}
+
 private func overviewFixture() throws -> [AgAccount] {
     let json = #"""
     {"accounts":[

@@ -16,8 +16,9 @@ final class MacModel: ObservableObject {
     @Published var switching: UUID?
     @Published var showAntigravity = false
     @Published private(set) var agAccounts: [AgAccount] = []
-    @Published private(set) var agCliAvailable = true
+    @Published var agCliGuide = AgCliGuide()
     @Published private(set) var agOperation: String?
+    @Published private(set) var agProgress: String?
     @Published private(set) var agRefreshes = Set<UUID>()
     private var queuedAgRefreshes = Set<UUID>()
     @Published var agMessage: String?
@@ -117,6 +118,7 @@ final class MacModel: ObservableObject {
             agRefreshes.formUnion(targets)
         } else {
             agOperation = action
+            agProgress = AgProgress.text(for: action)
             updater.accountOperationInProgress = true
         }
         if !quiet { agError = nil; agMessage = nil }
@@ -126,7 +128,11 @@ final class MacModel: ObservableObject {
                 let next = queuedAgRefreshes.intersection(targets)
                 queuedAgRefreshes.subtract(next)
                 refreshSavedAccounts(Array(next))
-            } else { agOperation = nil; updater.accountOperationInProgress = accountOperation }
+            } else {
+                agOperation = nil
+                agProgress = nil
+                updater.accountOperationInProgress = accountOperation
+            }
         }
         let reply: MacReply
         do { reply = try await send(request) }
@@ -135,14 +141,14 @@ final class MacModel: ObservableObject {
             if ["switch", "authorize", "import", "local", "installCli"].contains(action) {
                 if let latest = try? await send(["command": "antigravity", "action": "list", "ids": [String]()]) {
                     agAccounts = latest.accounts ?? agAccounts
-                    if let available = latest.cliAvailable { agCliAvailable = available }
+                    agCliGuide.update(latest.cliAvailable)
                 }
             }
             throw error
         }
         guard let accounts = reply.accounts else { throw MacFailure(message: "账号列表无法读取，请重试。") }
         agAccounts = accounts
-        if let available = reply.cliAvailable { agCliAvailable = available }
+        agCliGuide.update(reply.cliAvailable)
         if !refreshing { agMessage = reply.message }
         refreshSavedAccounts(reply.savedRefreshTargets(for: action))
         return reply.content
@@ -192,6 +198,8 @@ final class MacModel: ObservableObject {
                     do { continuation.resume(returning: try decode(message["result"] as? [String: Any] ?? [:], as: MacReply.self)) }
                     catch { continuation.resume(throwing: MacFailure(message: "账号服务返回的数据无法识别，请重试。")) }
                 }
+            case "agProgress":
+                agProgress = AgProgress.text(for: agOperation, message: message["message"] as? String)
             case "progress":
                 progressDismissal?.cancel(); progress = try decode(message["progress"]!, as: MacProgress.self)
                 if progress?.activity == "cancelled" { progress = nil; return }

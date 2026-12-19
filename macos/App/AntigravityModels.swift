@@ -1,5 +1,41 @@
 import Foundation
 
+// Like Cockpit's session banner, skipping this notice lasts until the app restarts.
+struct AgCliGuide {
+    private(set) var available = false
+    private(set) var detected = false
+    private(set) var dismissed = false
+
+    mutating func update(_ ready: Bool?) {
+        guard let ready else { return }
+        detected = true
+        available = ready
+        if ready { dismissed = false }
+    }
+
+    mutating func skip() { dismissed = true }
+
+    func isVisible(installing: Bool) -> Bool {
+        installing || (detected && !available && !dismissed)
+    }
+}
+
+enum AgProgress {
+    static func text(for operation: String?, message: String? = nil) -> String? {
+        let fallback: String
+        switch operation {
+        case "authorize": fallback = "正在准备浏览器授权…"
+        case "import": fallback = "正在验证并导入账号…"
+        case "local": fallback = "正在获取本地账号…"
+        case "switch": fallback = "正在验证并切换 Antigravity 登录…"
+        case "installCli": fallback = "正在下载并校验官方 agy…"
+        default: return nil
+        }
+        guard let message, !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return fallback }
+        return message
+    }
+}
+
 struct AgQuota: Decodable, Sendable {
     let model: String
     let percent: Int

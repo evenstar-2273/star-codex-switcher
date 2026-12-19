@@ -19,13 +19,13 @@ public sealed partial class MainWindow
     private void AgOpen(string url)
     {
         try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); }
-        catch { agStatus = "无法打开浏览器，请复制链接后重试。"; AgRender(); }
+        catch { AgStatus("无法打开浏览器，请复制链接后重试。", true); AgRender(); }
     }
 
     private void AgCopy(string text)
     {
-        try { Clipboard.SetText(text); agStatus = "已复制到剪贴板。"; }
-        catch { agStatus = "无法访问剪贴板，请稍后再试。"; }
+        try { Clipboard.SetText(text); AgStatus("已复制到剪贴板。"); }
+        catch { AgStatus("无法访问剪贴板，请稍后再试。", true); }
         AgRender();
     }
 
@@ -73,7 +73,7 @@ public sealed partial class MainWindow
     private void AgConfigure()
     {
         var window = AgDialog("Antigravity CLI", out var panel);
-        AgHint(panel, "浏览器登录和续期使用官方 agy 1.5.22 或更高版本。请只选择从 Google 官方渠道安装的 agy.exe。");
+        AgHint(panel, "可选用 Antigravity CLI 查询官方额度。请选择 Google 官方发布的 agy.exe（1.5.22 或更高版本）。");
         var buttons = new WrapPanel();
         buttons.Children.Add(AgButton("一键安装", "\uE896", () => AgInstallCli(window)));
         buttons.Children.Add(AgButton("安装指引", "\uE8A7", () => AgOpen(CliDocs)));
@@ -88,16 +88,13 @@ public sealed partial class MainWindow
     private void AgAdd()
     {
         var window = AgDialog("添加 Antigravity 账号", out var panel);
-        AgHint(panel, "在浏览器里选择 Google 账号并授权。已有账号会更新登录信息，添加后不会自动切换。");
+        AgHint(panel, "用 Google 账号授权。已有账号会更新登录信息，不会自动切换。");
         var signIn = new WrapPanel { Margin = new Thickness(0, 0, 0, 12) };
-        if (agCliAvailable) signIn.Children.Add(AgButton("浏览器授权", "\uE774", () => { window.Close(); _ = AgRun("authorize"); }, primary: true));
-        else signIn.Children.Add(AgButton("一键安装", "\uE896", () => AgInstallCli(window), primary: true));
-        signIn.Children.Add(AgButton("获取本地账号", "\uE8B7", () => { window.Close(); _ = AgRun("local"); }));
+        var authorize = AgButton("浏览器授权", "\uE774", () => { window.Close(); _ = AgRun("authorize"); }, primary: true);
+        authorize.IsDefault = true;
+        signIn.Children.Add(authorize);
+        signIn.Children.Add(AgButton("获取本地账号", "\uE7F8", () => { window.Close(); _ = AgRun("local"); }));
         panel.Children.Add(signIn);
-        if (!agCliAvailable) {
-            AgHint(panel, "浏览器授权和刷新令牌导入需要先安装官方 agy。", true);
-            panel.Children.Add(AgButton("配置 CLI 路径", "\uE713", () => { window.Close(); AgConfigure(); }));
-        }
         panel.Children.Add(Rule());
         var caption = Text("从文件或文本导入", 16, bold: true); caption.Margin = new Thickness(0, 16, 0, 8); panel.Children.Add(caption);
         AgHint(panel, "支持 Cockpit 导出的 JSON、每行一个刷新令牌，或仅填邮箱创建待授权账号。请勿分享登录凭据。");
@@ -119,10 +116,16 @@ public sealed partial class MainWindow
             var raw = entry.Text; window.Close(); _ = AgRun("import", text: raw);
         }, primary: true);
         import.IsEnabled = false;
-        entry.TextChanged += (_, _) => import.IsEnabled = !string.IsNullOrWhiteSpace(entry.Text);
+        entry.TextChanged += (_, _) => {
+            import.IsEnabled = !string.IsNullOrWhiteSpace(entry.Text);
+            authorize.IsDefault = !import.IsEnabled;
+            import.IsDefault = import.IsEnabled;
+        };
         tools.Children.Add(import); panel.Children.Add(tools);
         window.Closed += (_, _) => entry.Clear();
-        window.ShowDialog();
+        agShowingAdd = true;
+        try { AgRender(); window.ShowDialog(); }
+        finally { agShowingAdd = false; AgRender(); }
     }
 
     private void AgNewGroup(AgAccount[] accounts)
@@ -211,7 +214,7 @@ public sealed partial class MainWindow
 
     private void AgConfirmExport(Guid[] ids)
     {
-        if (ids.Length == 0) { agStatus = "没有可导出的账号。"; AgRender(); return; }
+        if (ids.Length == 0) { AgStatus("没有可导出的账号。", true); AgRender(); return; }
         if (MessageBox.Show(this, $"导出 {ids.Length} 个账号的 JSON？文件包含可用于登录的刷新令牌，请妥善保管。", "导出 Antigravity 账号",
             MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes) _ = AgRun("export", ids);
     }
@@ -228,7 +231,7 @@ public sealed partial class MainWindow
             if (file.ShowDialog(window) != true) return;
             try {
                 SecureFiles.AtomicWrite(file.FileName, Encoding.UTF8.GetBytes(json));
-                window.Close(); agStatus = "已保存账号文件。"; AgRender();
+                window.Close(); AgStatus("已保存账号文件。"); AgRender();
             } catch { MessageBox.Show(window, "无法写入文件，请选择有写入权限的本地目录。"); }
         }, primary: true));
         panel.Children.Add(buttons); window.ShowDialog();

@@ -6,8 +6,8 @@ using System.Text.Json;
 
 namespace CodexAccountSwitcher.Core;
 
-// The installed Google client owns browser authorization and refresh grants.
-// No shared client secrets or credentials from the user's default CLI profile.
+// A refresh grant stays with its issuing client. An existing official login
+// must not be silently migrated to an unrelated desktop OAuth registration.
 public sealed partial class AntigravityNetwork : IAgNetwork
 {
     private const string Daily = "https://daily-cloudcode-pa.googleapis.com/v1internal:";
@@ -19,58 +19,119 @@ public sealed partial class AntigravityNetwork : IAgNetwork
     private readonly HttpClient http;
     private readonly Func<string?> cliPath;
     private readonly RunCommand run;
+    private readonly Action<string>? progress;
+    private readonly AgGoogleOAuth oauth;
 
     public AntigravityNetwork() : this(null) { }
     public AntigravityNetwork(Func<string?>? cliPath) : this(Shared.Value, cliPath) { }
-    internal AntigravityNetwork(HttpClient client, Func<string?>? cliPath, RunCommand? run = null)
+    internal AntigravityNetwork(Func<string?> cliPath, Action<string> progress)
+        : this(Shared.Value, cliPath, progress: progress) { }
+    internal AntigravityNetwork(HttpClient client, Func<string?>? cliPath, RunCommand? run = null,
+        Action<string>? progress = null, AgGoogleOAuth? oauth = null)
     {
         http = client;
         this.cliPath = cliPath ?? FindCli;
         this.run = run ?? RunAsync;
+        this.progress = progress;
+        this.oauth = oauth ?? AgGoogleOAuth.Load();
     }
 
     public async Task<AgCredential> AuthorizeAsync(CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        var login = await ExecuteCliAsync(RequireCli(), null, ct);
-        return await VerifyIdentityAsync(login.Credential, ct);
+        progress?.Invoke("请在浏览器中完成 Google 授权…");
+        var login = await oauth.AuthorizeAsync(http, ct);
+        progress?.Invoke("正在核对 Google 账号…");
+        return await VerifyIdentityAsync(login, ct);
+    }
+
+    // Cockpit's flat exports and existing local sessions omit the client ID.
+    // Their refresh grants use the same default desktop registration.
+    private AgCredential BindIssuer(AgCredential credential)
+    {
+        if (credential.OAuthClientId != null && credential.OAuthClientId != oauth.ClientId)
+            throw new AgException("此账号的授权客户端不匹配，请重新授权。", true);
+        return credential with { OAuthClientId = oauth.ClientId };
     }
 
     public async Task<AgCredential> ValidateAsync(AgCredential credential, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        if (!Expired(credential) && credential.ExpiresAt != 0) {
+        credential = BindIssuer(credential);
+        var earlyRefresh = NeedsRenewal(credential);
+        if (!earlyRefresh) {
             try { return await VerifyIdentityAsync(credential, ct); }
-            catch (AgException ex) when (ex.NeedsAuth && ex.Message == AccessExpired) {
-                credential = credential with { AccessToken = "", ExpiresAt = 0 };
-            }
+            catch (AgException ex) when (ex.NeedsAuth && ex.Message == AccessExpired) { }
         }
-        var renewed = await ExecuteCliAsync(RequireCli(), credential, ct);
-        return await VerifyIdentityAsync(renewed.Credential, ct);
+        return await RenewVerifiedAsync(credential, ct, earlyRefresh);
     }
+
+    private async Task<AgCredential> RenewVerifiedAsync(AgCredential credential, CancellationToken ct, bool allowValidFallback = false)
+    {
+        AgCredential renewed;
+        try { renewed = await oauth.RenewAsync(http, BindIssuer(credential), ct); }
+        catch (AgException ex) when (allowValidFallback && ex.TransientOAuth &&
+            !string.IsNullOrWhiteSpace(credential.AccessToken) && credential.ExpiresAt > DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 30) {
+            // Like Cockpit, temporary early-renewal failures do not discard an
+            // access token that is still usable. Never fall back after rotation.
+            return await VerifyIdentityAsync(credential, ct);
+        }
+        try { return await VerifyIdentityAsync(renewed, ct); }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) {
+            throw new AgCancellationException(renewed with { AccessToken = "", ExpiresAt = 0 }, ct);
+        }
+        catch (AgException ex) when (!ex.NeedsAuth && AntigravityExchange.EmailValid(renewed.Email)) {
+            // Preserve a rotated refresh grant when identity lookup temporarily
+            // fails. An explicit identity mismatch must never update the record.
+            throw WithCredential(ex, renewed with { AccessToken = "", ExpiresAt = 0 });
+        }
+    }
+
+    private static bool NeedsRenewal(AgCredential c) =>
+        string.IsNullOrEmpty(c.AccessToken) || c.ExpiresAt <= DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 900;
 
     public async Task<AgRefresh> RefreshAsync(AgCredential credential, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        var original = credential;
+        credential = BindIssuer(credential);
+        if (NeedsRenewal(credential)) credential = await RenewVerifiedAsync(credential, ct, allowValidFallback: true);
+        try { return await RefreshOnceAsync(credential, ct); }
+        catch (AgException ex) when (ex.NeedsAuth && ex.Message == AccessExpired) {
+            // A live token can be revoked before its recorded expiry. Retry once
+            // with a renewed grant, without discarding its rotated refresh token.
+            credential = ex.Updated ?? credential;
+            try { credential = await RenewVerifiedAsync(credential, ct); }
+            catch (OperationCanceledException cancellation) when (ct.IsCancellationRequested && cancellation is not AgCancellationException) {
+                throw new AgCancellationException(credential, ct);
+            }
+            catch (AgException renewal) {
+                throw renewal.Updated == null ? WithCredential(renewal, credential) : renewal;
+            }
+            return await RefreshOnceAsync(credential, ct);
+        }
+    }
+
+    private async Task<AgRefresh> RefreshOnceAsync(AgCredential credential, CancellationToken ct)
+    {
         AgQuota[] quotas = [];
         AgException? cliError = null;
-        var cli = cliPath();
-        if (cli != null && !string.IsNullOrWhiteSpace(credential.RefreshToken)) {
+        if (cliPath() is { } cli) {
             try {
                 var snapshot = await ExecuteCliAsync(cli, credential, ct);
-                credential = snapshot.Credential;
+                if (snapshot.Credential.AccessToken != credential.AccessToken)
+                    credential = await VerifyIdentityAsync(snapshot.Credential, ct);
+                else credential = snapshot.Credential;
                 quotas = snapshot.Quotas;
-            } catch (AgException ex) when (Retryable(ex) && !Expired(ex.Updated ?? credential)) {
+            } catch (OperationCanceledException) when (ct.IsCancellationRequested) {
+                throw new AgCancellationException(credential, ct);
+            } catch (AgException ex) {
+                if (ex.Updated != null) credential = ex.Updated;
+                if (ex.RequiresVerification || ex.Message is TermsViolation or SubscriptionRequired)
+                    throw WithCredential(ex, credential);
+                // CLI availability must not gate HTTP quota queries.
                 cliError = ex;
-                credential = ex.Updated ?? credential;
             }
-        } else if (Expired(credential)) {
-            if (string.IsNullOrWhiteSpace(credential.RefreshToken)) throw new AgException(AccessExpired, true);
-            throw new AgException(InstallCli);
         }
-        if (cliError?.Updated == null && (credential.AccessToken != original.AccessToken || string.IsNullOrWhiteSpace(credential.Email)))
-            credential = await VerifyIdentityAsync(credential, ct);
 
         string? plan = null;
         try {
@@ -99,6 +160,8 @@ public sealed partial class AntigravityNetwork : IAgNetwork
                 }
             }
             return new AgRefresh(credential, plan, quotas);
+        } catch (OperationCanceledException) when (ct.IsCancellationRequested) {
+            throw new AgCancellationException(credential, ct);
         } catch (AgException ex) {
             throw WithCredential(ex, credential, plan);
         }

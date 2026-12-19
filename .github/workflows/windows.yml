@@ -19,6 +19,14 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'
+      - name: Prepare embedded Antigravity desktop OAuth configuration
+        shell: pwsh
+        env:
+          STAR_ANTIGRAVITY_OAUTH_CLIENT_ID: ${{ secrets.STAR_ANTIGRAVITY_OAUTH_CLIENT_ID }}
+          STAR_ANTIGRAVITY_OAUTH_CLIENT_SECRET: ${{ secrets.STAR_ANTIGRAVITY_OAUTH_CLIENT_SECRET }}
+        run: |
+          python scripts/prepare-antigravity-oauth.py
+          if ($LASTEXITCODE -ne 0) { throw 'Antigravity OAuth build configuration failed.' }
       - uses: compnerd/gha-setup-swift@397094e75494a93fa8d81db0268dbc8f5d6cf7c6
         with:
           swift-version: swift-6.3.3-release

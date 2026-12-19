@@ -1,16 +1,18 @@
 using System.Globalization;
+using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text.Json;
 
 namespace CodexAccountSwitcher.Core;
 
-// Antigravity 2.x desktop. Never search browser profiles, the system keyring or
-// other Google clients for credentials. Local import reads only the explicit
-// desktop file, and the manager validates the identity with the service.
+// Antigravity 2.x desktop. Local import reads only its exact native credential
+// entry or desktop fallback; the manager validates the identity with Google.
+// Browser profiles and other clients' credential entries are never searched.
 public sealed class AntigravityDesktop : IAgDesktop
 {
     private const string SessionFile = "jetski-standalone-oauth-token";
     private const int MaxSessionBytes = 64 * 1024;
+    private static readonly ConcurrentDictionary<string, Lock> Writes = new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
     private readonly string directory;
     private readonly IAgDesktopHost host;
     public bool FileLoginOnly => host.FileLoginOnly;
@@ -80,6 +82,11 @@ public sealed class AntigravityDesktop : IAgDesktop
         ct.ThrowIfCancellationRequested();
         var path = Path.Combine(directory, SessionFile);
         try {
+            var system = host.ReadLocal(directory);
+            if (system != null) {
+                try { ct.ThrowIfCancellationRequested(); return ParseCredential(system); }
+                finally { CryptographicOperations.ZeroMemory(system); }
+            }
             SecureFiles.RejectLinks(path);
             using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
             var length = file.Length;
@@ -113,7 +120,7 @@ public sealed class AntigravityDesktop : IAgDesktop
             var previous = new FileInfo(path);
             if (Directory.Exists(path) || previous.Exists && (previous.IsReadOnly || previous.Length > MaxSessionBytes))
                 throw new AgException("Antigravity 桌面登录文件无法写入，请检查文件权限。");
-            host.Prepare(directory, payload.Length);
+            host.Prepare(directory, payload, credential.Email);
             ct.ThrowIfCancellationRequested();
             await host.CloseAsync(ct).ConfigureAwait(false);
             ct.ThrowIfCancellationRequested();
@@ -131,7 +138,8 @@ public sealed class AntigravityDesktop : IAgDesktop
         if (!Directory.Exists(directory)) SecureFiles.CreatePrivateDirectory(directory);
         var previous = File.Exists(path) ? ReadPrevious(path) : null;
         try {
-            SecureFiles.AtomicWrite(path, payload);
+            if (!ReplaceFile(path, previous, payload))
+                throw new AgException("Antigravity 登录文件已被客户端更新，请重新切换。");
             var launching = false;
             try {
                 host.Publish(payload);
@@ -145,10 +153,7 @@ public sealed class AntigravityDesktop : IAgDesktop
                 // Only revert the file we wrote. Never overwrite a newer login
                 // made externally while the store or desktop was starting.
                 SecureFiles.RejectLinks(path);
-                if (File.Exists(path) && Matches(path, payload)) {
-                    if (previous == null) File.Delete(path);
-                    else SecureFiles.AtomicWrite(path, previous);
-                }
+                ReplaceFile(path, payload, previous);
                 if (launching)
                     throw new AgException("Antigravity 独立登录启动失败，请通过切换器重试。");
                 throw;
@@ -167,17 +172,28 @@ public sealed class AntigravityDesktop : IAgDesktop
         return bytes;
     }
 
-    private static bool Matches(string path, byte[] expected)
+    internal static bool ReplaceFile(string path, byte[]? expected, byte[]? replacement)
     {
-        var bytes = ReadPrevious(path);
-        try { return bytes.AsSpan().SequenceEqual(expected); }
-        finally { CryptographicOperations.ZeroMemory(bytes); }
+        lock (Writes.GetOrAdd(Path.GetFullPath(path), _ => new Lock())) {
+            SecureFiles.RejectLinks(path);
+            byte[]? current;
+            try { current = ReadPrevious(path); }
+            catch (FileNotFoundException) { current = null; }
+            catch (DirectoryNotFoundException) { current = null; }
+            try {
+                if (current == null ? expected != null : expected == null || !current.AsSpan().SequenceEqual(expected)) return false;
+                if (replacement == null) { if (current != null) File.Delete(path); }
+                else SecureFiles.AtomicWrite(path, replacement);
+                return true;
+            } finally { if (current != null) CryptographicOperations.ZeroMemory(current); }
+        }
     }
 }
 
 internal interface IAgDesktopHost : IDesktopOperations
 {
     bool FileLoginOnly { get; }
-    void Prepare(string directory, int payloadSize);
+    byte[]? ReadLocal(string directory) => null;
+    void Prepare(string directory, byte[] payload, string email);
     void Publish(byte[] payload);
 }

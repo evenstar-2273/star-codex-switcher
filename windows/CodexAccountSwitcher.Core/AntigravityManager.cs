@@ -13,6 +13,8 @@ public sealed class AntigravityManager
     private readonly string root;
     private readonly IAgNetwork network;
     private readonly IAgDesktop desktop;
+    public event Action<string>? ProgressChanged;
+    private void ReportProgress(string message) => ProgressChanged?.Invoke(message);
     private readonly ConcurrentDictionary<Guid, SemaphoreSlim> requests = new();
     private readonly SemaphoreSlim switching = new(1, 1);
     private readonly Lock storage = new();
@@ -28,7 +30,7 @@ public sealed class AntigravityManager
     public AntigravityManager(string storageRoot, IAgNetwork? network = null, IAgDesktop? desktop = null)
     {
         root = SecureFiles.ResolveStorageRoot(storageRoot);
-        this.network = network ?? new AntigravityNetwork(FindCli);
+        this.network = network ?? new AntigravityNetwork(FindCli, ReportProgress);
         this.desktop = desktop ?? new AntigravityDesktop();
     }
 
@@ -36,10 +38,15 @@ public sealed class AntigravityManager
     {
         SecureFiles.RejectLinks(CliFile);
         var path = File.Exists(CliFile) ? File.ReadAllText(CliFile) : "";
-        if (path.Length > 0) return AntigravityNetwork.Executable(path);
+        if (path.Length > 0 && AntigravityNetwork.Executable(path) is { } selected) return selected;
+        return CachedCli() ?? AntigravityNetwork.FindCli();
+    }
+
+    private string? CachedCli()
+    {
         var local = Path.Combine(CliDirectory, OperatingSystem.IsWindows() ? "agy.exe" : "agy");
         SecureFiles.RejectLinks(local);
-        return AntigravityNetwork.FindCli() ?? AntigravityNetwork.Executable(local);
+        return AntigravityNetwork.Executable(local);
     }
 
     private static bool ValidCli(string path) => AntigravityNetwork.Executable(path) != null;
@@ -108,9 +115,9 @@ public sealed class AntigravityManager
             case "list": return Result();
             case "installCli" when ids.Length == 0 && text == null:
                 SecureFiles.CreatePrivateDirectory(DirectoryPath);
-                var binary = await AntigravityCliInstaller.InstallAsync(CliDirectory, ct);
+                var binary = await AntigravityCliInstaller.InstallAsync(CliDirectory, ct, ReportProgress);
                 SecureFiles.AtomicWrite(CliFile, Encoding.UTF8.GetBytes(binary));
-                return Result("已安装并选用官方 Antigravity CLI，可以使用浏览器授权了。");
+                return Result("已安装并选用官方 Antigravity CLI，可查询官方额度。");
             case "cli":
                 if (text == null || (text.Length > 0 && !ValidCli(text))) throw new AgException("请选择官方 agy 可执行文件。");
                 SecureFiles.CreatePrivateDirectory(DirectoryPath);
@@ -159,8 +166,9 @@ public sealed class AntigravityManager
         var target = ids.Length == 1 ? Store(items => Active(items, ids[0])) : null;
         AgException? authorizationChallenge = null;
         async Task<AgCredential> Authorize() {
+            ReportProgress("正在准备 Google 授权…");
             try { return await network.AuthorizeAsync(ct); }
-            catch (AgException ex) when (ex.RequiresVerification && ex.Updated != null) {
+            catch (AgException ex) when (ex.RequiresVerification && ex.Updated is { AccessToken.Length: > 0 }) {
                 authorizationChallenge = ex;
                 return ex.Updated;
             }
@@ -170,6 +178,18 @@ public sealed class AntigravityManager
             "local" => [new(await desktop.ReadLocalAsync(ct))],
             _ => [new(await Authorize())]
         };
+        // The desktop format and plain-text imports omit the issuing client.
+        // Restore the binding only for an exact, already known refresh grant.
+        if (action != "authorize" && rows.Any(r => !r.Pending && r.Login.OAuthClientId == null)) {
+            var issuers = Store(list => list.Where(e => e.Login.OAuthClientId != null && e.Login.RefreshToken.Length > 0)
+                .GroupBy(e => e.Login.RefreshToken, StringComparer.Ordinal)
+                .ToDictionary(group => group.Key, group => group.First().Login.OAuthClientId, StringComparer.Ordinal));
+            for (var i = 0; i < rows.Length; ++i) {
+                var login = rows[i].Login;
+                if (login.OAuthClientId == null && issuers.TryGetValue(login.RefreshToken, out var issuer))
+                    rows[i] = rows[i] with { Login = login with { OAuthClientId = issuer } };
+            }
+        }
         var saved = new HashSet<Guid>();
         int failed = 0;
         string? failure = null;
@@ -180,7 +200,7 @@ public sealed class AntigravityManager
             try {
                 try {
                     login = action == "authorize" || row.Pending ? row.Login : await network.ValidateAsync(row.Login, ct);
-                } catch (AgException ex) when (ex.RequiresVerification && ex.Updated != null) {
+                } catch (AgException ex) when (ex.RequiresVerification && ex.Updated is { AccessToken.Length: > 0 }) {
                     login = ex.Updated;
                     verification = ex;
                 }
@@ -189,7 +209,11 @@ public sealed class AntigravityManager
                 if (row.Login.Email.Length > 0 && !Same(row.Login.Email, login.Email) ||
                     target != null && !Same(target.Account.Email, login.Email))
                     throw new AgException("登录邮箱与目标账号不一致，已保留原账号。");
-            } catch (AgException ex) when (rows.Length > 1) { failure ??= ex.Message; failed++; continue; }
+            } catch (AgException ex) when (rows.Length > 1) {
+                failure ??= ex.Message;
+                failed++;
+                continue;
+            }
             ct.ThrowIfCancellationRequested();
             var id = Store(list => {
                 var index = list.FindIndex(item => Same(item.Account.Email, login.Email));
@@ -243,6 +267,9 @@ public sealed class AntigravityManager
                             UpdatedAt = Now, Quotas = fresh.Quotas, Plan = fresh.Plan ?? account.Plan,
                             Error = "", NeedsAuth = false, RequiresVerification = false, VerificationUrl = null
                         });
+                    } catch (AgCancellationException ex) {
+                        Update(start, ex.Updated, account => account);
+                        throw;
                     } catch (AgException ex) { RecordError(start, ex); }
                 } finally { gate.Release(); }
             });
@@ -293,6 +320,7 @@ public sealed class AntigravityManager
                 });
                 AgCredential login;
                 try { login = await network.ValidateAsync(start.Login, ct); }
+                catch (AgCancellationException ex) { Update(start, ex.Updated, account => account); throw; }
                 catch (AgException ex) { RecordError(start, ex); throw; }
                 Update(start, login, a => a);
                 string? warning = null;

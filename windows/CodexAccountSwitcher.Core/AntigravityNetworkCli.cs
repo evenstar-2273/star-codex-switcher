@@ -7,7 +7,8 @@ namespace CodexAccountSwitcher.Core;
 
 public sealed partial class AntigravityNetwork
 {
-    private const string InstallCli = "请先安装官方 Antigravity CLI（agy 1.5.22 或更高版本），或指定程序路径，以便授权和续期。";
+    private const string InstallCli = "官方额度查询工具不可用，请检查程序路径。";
+    private const string OldCli = "官方额度查询工具版本过低，需要 agy 1.5.22 或更高版本。";
     internal delegate Task<(int Code, string Output, string Error)> RunCommand(ProcessStartInfo start, CancellationToken ct);
     private static readonly SemaphoreSlim CliSlots = new(3);
 
@@ -36,9 +37,14 @@ public sealed partial class AntigravityNetwork
         return Path.GetFullPath(path);
     }
 
-    private string RequireCli() => cliPath() ?? throw new AgException(InstallCli);
+    private async Task<bool> IsCompatibleAsync(string binary, string home, CancellationToken ct)
+    {
+        var version = await CommandAsync(binary, home, "--version", ct);
+        var number = version.Output.Trim().Split('\n')[0].Trim().Replace("agy ", "").TrimStart('v').Split('-', '+', ' ')[0];
+        return version.Code == 0 && Version.TryParse(number, out var parsed) && parsed >= new Version(1, 5, 22);
+    }
 
-    private async Task<(AgCredential Credential, AgQuota[] Quotas)> ExecuteCliAsync(string binary, AgCredential? saved, CancellationToken ct)
+    private async Task<(AgCredential Credential, AgQuota[] Quotas)> ExecuteCliAsync(string binary, AgCredential saved, CancellationToken ct)
     {
         await CliSlots.WaitAsync(ct);
         try {
@@ -46,23 +52,21 @@ public sealed partial class AntigravityNetwork
             var home = SecureFiles.ResolveStorageRoot(Path.Combine(Path.GetTempPath(), "star-agy-" + Guid.NewGuid().ToString("N")));
             SecureFiles.CreatePrivateDirectory(home);
             try {
-                var version = await CommandAsync(binary, home, "--version", ct);
-                var number = version.Output.Trim().Split('\n')[0].Trim().Replace("agy ", "").TrimStart('v').Split('-', '+', ' ')[0];
-                if (version.Code != 0 || !Version.TryParse(number, out var parsed) || parsed < new Version(1, 5, 22))
-                    throw new AgException(InstallCli);
+                if (!await IsCompatibleAsync(binary, home, ct)) throw new AgException(OldCli);
 
                 var profile = Path.Combine(home, ".gemini", "antigravity-cli");
                 SecureFiles.CreatePrivateDirectory(profile);
                 var path = Path.Combine(profile, "antigravity-oauth-token");
-                if (saved != null) {
+                {
                     var bytes = AntigravityDesktop.SerializeCredential(saved, forCli: true);
                     try { SecureFiles.AtomicWrite(path, bytes); }
                     finally { CryptographicOperations.ZeroMemory(bytes); }
                 }
-                var result = await CommandAsync(binary, home, saved == null ? "login" : "usage", ct);
+                ct.ThrowIfCancellationRequested();
+                var result = await CommandAsync(binary, home, "usage", ct);
                 AgQuota[] quotas = [];
                 var error = result.Code != 0;
-                if (!error && saved != null) {
+                if (!error) {
                     try {
                         using var doc = JsonDocument.Parse(result.Output);
                         var root = doc.RootElement;
@@ -82,13 +86,12 @@ public sealed partial class AntigravityNetwork
                             throw new AgException("Antigravity 返回的邮箱与所选账号不一致，请重新授权。", true);
                         current = current with {
                             Email = saved.Email.Length > 0 ? saved.Email : current.Email,
-                            ProjectId = saved.ProjectId, Name = saved.Name
+                            ProjectId = saved.ProjectId, Name = saved.Name, OAuthClientId = saved.OAuthClientId
                         };
                     }
                 }
                 if (error) {
-                    var failure = KnownError(result.Output, result.Error) ?? new AgException(saved == null
-                        ? "Antigravity 授权未完成，请重试。" : "无法获取官方额度，请检查网络或更新 Antigravity CLI。");
+                    var failure = KnownError(result.Output, result.Error) ?? new AgException("无法获取官方额度，请检查网络或更新 Antigravity CLI。");
                     if (current != null && !Expired(current) && (current != saved || failure.RequiresVerification)) {
                         var confirmed = await VerifyIdentityAsync(current, ct);
                         if (failure.RequiresVerification && failure.VerificationUrl == null)
@@ -120,16 +123,15 @@ public sealed partial class AntigravityNetwork
         env["GEMINI_HOME"] = Path.Combine(home, ".gemini");
         env["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] = "1";
         env["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true";
-        if (command != "login") env["AGY_CLI_NONINTERACTIVE_HEADLESS"] = "1";
-        else env.Remove("AGY_CLI_NONINTERACTIVE_HEADLESS");
+        env["AGY_CLI_NONINTERACTIVE_HEADLESS"] = "1";
         foreach (var name in new[] { "GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS",
             "JETSKI_OAUTH_TOKEN", "ANTIGRAVITY_GEMINI_DIR", "ANTIGRAVITY_APP_DATA_DIR", "ANTIGRAVITY_USER_DATA_DIR",
             "AGY_ADC_AUTH", "GOOGLE_GEMINI_BASE_URL", "CLOUD_CODE_URL", "ANTIGRAVITY_CLOUD_CODE_URL_OVERRIDE" }) env.Remove(name);
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        deadline.CancelAfter(TimeSpan.FromSeconds(command switch { "login" => 300, "usage" => 30, _ => 8 }));
+        deadline.CancelAfter(TimeSpan.FromSeconds(command == "usage" ? 30 : 8));
         try { return await run(start, deadline.Token); }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested) {
-            throw new AgException(command == "login" ? "浏览器授权超时，请重新授权。" : "Antigravity 查询超时，请检查网络后重试。");
+            throw new AgException("Antigravity 查询超时，请检查网络后重试。");
         }
     }
 
@@ -150,7 +152,6 @@ public sealed partial class AntigravityNetwork
             ct.ThrowIfCancellationRequested();
             return (child.ExitCode, await output, await error);
         } finally {
-            // Never terminate an external browser launched by agy login.
             if (!child.HasExited) {
                 try { child.Kill(); await child.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(2)); }
                 catch (Exception ex) when (ex is InvalidOperationException or Win32Exception or TimeoutException) { }

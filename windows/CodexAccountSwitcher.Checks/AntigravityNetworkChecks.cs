@@ -1,4 +1,5 @@
 using System.Net;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using CodexAccountSwitcher.Core;
@@ -58,15 +59,305 @@ internal static class AntigravityNetworkChecks
         throw new InvalidOperationException("预期请求失败");
     }
 
+    private const string ClientId = "test.apps.googleusercontent.com";
+
+    private sealed class GoogleFixture : HttpMessageHandler
+    {
+        internal string? Challenge, Redirect;
+        internal int Codes, Renewals, Identities;
+        internal bool RejectIdentity, VerifyAccount, Revoke, Timeout;
+        internal bool RotateGrant, IdentityOffline, RotatedGrantOffline;
+        internal bool AllowOriginalAccess;
+        internal int RevokeOnce, TokenStatus;
+        internal string TokenError = "temporary_unavailable";
+        internal Action? OnRevoked;
+        internal CancellationTokenSource? CancelIdentity, CancelQuota;
+        internal int RejectQuota;
+        private static HttpResponseMessage Reply(string body, HttpStatusCode status = HttpStatusCode.OK) =>
+            new(status) { Content = new StringContent(body, Encoding.UTF8, "application/json") };
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            string body;
+            if (request.RequestUri?.AbsoluteUri == "https://oauth2.googleapis.com/token") {
+                Check(request.Headers.UserAgent.ToString() == AgGoogleOAuth.NativeUserAgent, "令牌请求与 Cockpit 使用一致的原生客户端标识");
+                Check(request.Method == HttpMethod.Post && request.Content?.Headers.ContentType?.MediaType == "application/x-www-form-urlencoded",
+                    "使用表单向 Google 令牌端点请求");
+                var fields = BrowserAuthorization.Query(await request.Content!.ReadAsStringAsync(ct));
+                Check(fields["client_id"] == ClientId && fields["client_secret"] == "test-only", "仅使用本项目配置的客户端");
+                if (fields["grant_type"] == "authorization_code") {
+                    Codes++;
+                    Check(fields["redirect_uri"] == Redirect && fields["code"] == "sample-valid", "仅交换匹配回调的授权码");
+                    var verifier = fields["code_verifier"];
+                    Check(verifier.Length is >= 43 and <= 128 &&
+                        BrowserAuthorization.Base64Url(SHA256.HashData(Encoding.ASCII.GetBytes(verifier))) == Challenge, "核对 S256 验证码");
+                    body = """{"access_token":"sample-first","refresh_token":"1/sample-refresh","expires_in":3600,"token_type":"Bearer"}""";
+                } else {
+                    Renewals++;
+                    Check(fields["grant_type"] == "refresh_token", "使用续期授权");
+                    if (fields["refresh_token"] == "1/sample-rotated" && RotatedGrantOffline)
+                        return Reply("{}", HttpStatusCode.ServiceUnavailable);
+                    Check(fields["refresh_token"] == "1/sample-refresh", "续期使用原客户端和刷新令牌");
+                    if (Timeout) throw new TaskCanceledException("sample-timeout");
+                    if (TokenStatus > 0) return Reply(JsonSerializer.Serialize(new { error = TokenError }), (HttpStatusCode)TokenStatus);
+                    if (Revoke || RevokeOnce > 0) {
+                        RevokeOnce--;
+                        OnRevoked?.Invoke();
+                        return Reply("""{"error":"invalid_grant","error_description":"sample-old"}""", HttpStatusCode.BadRequest);
+                    }
+                    body = VerifyAccount || RotateGrant
+                        ? """{"access_token":"sample-renewed","refresh_token":"1/sample-rotated","expires_in":3600}"""
+                        : """{"access_token":"sample-renewed","expires_in":3600,"token_type":"Bearer"}""";
+                }
+            } else if (request.RequestUri?.Host == "daily-cloudcode-pa.googleapis.com") {
+                CancelQuota?.Cancel();
+                ct.ThrowIfCancellationRequested();
+                if (RejectQuota > 0) {
+                    RejectQuota--;
+                    return Reply("{}", HttpStatusCode.Unauthorized);
+                }
+                Check(request.Headers.Authorization?.Parameter is "sample-renewed" or "sample-first", "额度查询使用有效凭据");
+                if (VerifyAccount) return Reply(Verify, HttpStatusCode.Forbidden);
+                body = request.RequestUri.AbsolutePath.Split(':').Last() switch {
+                    "loadCodeAssist" => """{"currentTier":{"name":"Standard"}}""",
+                    "retrieveUserQuotaSummary" => """{"groups":[{"buckets":[{"bucketId":"gemini-5h","remainingFraction":0.75}]}]}""",
+                    _ => throw new InvalidOperationException("意外的额度请求")
+                };
+            } else {
+                Check(request.RequestUri?.AbsoluteUri == "https://www.googleapis.com/oauth2/v2/userinfo" && request.Method == HttpMethod.Get,
+                    "仅请求 Google 账号身份");
+                Identities++;
+                CancelIdentity?.Cancel();
+                ct.ThrowIfCancellationRequested();
+                if (IdentityOffline) throw new HttpRequestException("sample-offline");
+                if (RejectIdentity) {
+                    RejectIdentity = false;
+                    return Reply("{}", HttpStatusCode.Unauthorized);
+                }
+                Check(request.Headers.Authorization?.Scheme == "Bearer" &&
+                    request.Headers.Authorization?.Parameter == (Renewals > 0 && !AllowOriginalAccess ? "sample-renewed" : "sample-first"), "用最新凭据核对登录身份");
+                body = User;
+            }
+            return Reply(body);
+        }
+    }
+
+    private static async Task CheckGoogleOAuthAsync()
+    {
+        Check(AgGoogleOAuth.Load().ClientId == AgGoogleOAuth.DefaultClientId, "默认浏览器授权配置从嵌入资源加载");
+        var handler = new GoogleFixture();
+        using var client = new HttpClient(handler);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var ct = deadline.Token;
+        Task? callback = null;
+        Task Open(Uri url, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            var fields = BrowserAuthorization.Query(url.Query);
+            Check(url.Scheme == "https" && url.Host == "accounts.google.com" && fields["client_id"] == ClientId &&
+                fields["response_type"] == "code" && fields["access_type"] == "offline", "项目浏览器授权支持离线续期");
+            Check(!fields.ContainsKey("client_secret") && !fields.ContainsKey("code_verifier") &&
+                fields["code_challenge_method"] == "S256" && fields["state"].Length >= 20, "浏览器请求只带验证挑战及随机状态");
+            handler.Challenge = fields["code_challenge"];
+            handler.Redirect = fields["redirect_uri"];
+            var loopback = new Uri(handler.Redirect);
+            Check(loopback.Scheme == "http" && loopback.Host == "127.0.0.1" && !loopback.IsDefaultPort && loopback.Port > 0, "使用本机动态回调端口");
+            callback = Task.Run(async () => {
+                using var browser = new HttpClient(new HttpClientHandler { UseProxy = false, AllowAutoRedirect = false });
+                using var rejected = await browser.GetAsync(loopback + "?state=wrong&code=sample-invalid", ct);
+                Check(!rejected.IsSuccessStatusCode && handler.Codes == 0, "拒绝不匹配的授权状态并继续监听");
+                using var accepted = await browser.GetAsync(loopback + "?state=" + Uri.EscapeDataString(fields["state"]) + "&code=sample-valid", ct);
+                Check(accepted.IsSuccessStatusCode, "接受正确授权回调");
+            }, ct);
+            return Task.CompletedTask;
+        }
+
+        AntigravityNetwork Network(Func<Uri, CancellationToken, Task> open) => new(client, () => null,
+            run: (_, _) => throw new InvalidOperationException("项目客户端不应启动外部组件"),
+            oauth: new AgGoogleOAuth(ClientId, "test-only", open));
+        var network = Network(Open);
+        var login = await network.AuthorizeAsync(ct);
+        await (callback ?? throw new InvalidOperationException("未打开授权页"));
+        Check(login.Email == Email && login.OAuthClientId == ClientId && handler.Codes == 1 && handler.Identities == 1, "保存签发客户端和邮箱");
+        var expired = login with { ExpiresAt = 1 };
+        var renewed = await network.ValidateAsync(expired, ct);
+        Check(renewed.OAuthClientId == ClientId && renewed.AccessToken == "sample-renewed" && renewed.RefreshToken == "1/sample-refresh" &&
+            handler.Renewals == 1 && handler.Identities == 2, "直接续期，服务端未轮换时保留原刷新令牌");
+        var mismatch = await FailureAsync(() => network.ValidateAsync(expired with { OAuthClientId = "other.apps.googleusercontent.com" }, ct));
+        Check(mismatch.NeedsAuth && handler.Renewals == 1 && handler.Identities == 2, "客户端不匹配时提示重新授权，不提交凭据");
+        var fresh = login with { ExpiresAt = DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 960 };
+        await network.RefreshAsync(fresh, ct);
+        Check(handler.Renewals == 1, "距到期超过 15 分钟不提前续期");
+        var soon = login with { ExpiresAt = DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 899 };
+        var snapshot = await network.RefreshAsync(soon, ct);
+        Check(handler.Renewals == 2 && snapshot.Credential.OAuthClientId == ClientId &&
+            snapshot.Quotas.Single().Percent == 75, "临近到期提前续期，未安装组件时直查额度");
+        handler.RejectIdentity = true;
+        var retried = await network.ValidateAsync(login, ct);
+        Check(handler.Renewals == 3 && retried.AccessToken == "sample-renewed", "身份请求返回 401 后直接续期重试");
+        handler.RejectQuota = 1;
+        var retriedQuota = await network.RefreshAsync(login, ct);
+        Check(handler.Renewals == 4 && retriedQuota.Credential.AccessToken == "sample-renewed" &&
+            retriedQuota.Quotas.Single().Percent == 75, "额度请求返回 401 后直接续期重试");
+        handler.RejectQuota = 2;
+        var repeated = await FailureAsync(() => network.RefreshAsync(login, ct));
+        Check(handler.Renewals == 5 && repeated.NeedsAuth && handler.RejectQuota == 0, "持续返回 401 只重试一次");
+        handler.VerifyAccount = true;
+        var challenge = await FailureAsync(() => network.RefreshAsync(expired, ct));
+        Check(challenge.RequiresVerification && !challenge.NeedsAuth &&
+            challenge.VerificationUrl == "https://accounts.google.com/verify?flow=example" &&
+            challenge.Updated is { AccessToken: "sample-renewed", RefreshToken: "1/sample-rotated", OAuthClientId: ClientId },
+            "网页验证保留已核对的新凭据及签发客户端");
+        handler.VerifyAccount = false;
+        handler.RotateGrant = true;
+        handler.IdentityOffline = true;
+        var interrupted = await FailureAsync(() => network.ValidateAsync(expired, ct));
+        Check(!interrupted.NeedsAuth && interrupted.Updated is {
+            Email: Email, RefreshToken: "1/sample-rotated", AccessToken: "", ExpiresAt: 0, OAuthClientId: ClientId
+        }, "续期成功后核对身份遇到断网，保留新刷新令牌并作废待验证的访问令牌");
+        handler.IdentityOffline = false;
+        var beforeRetry = handler.Renewals;
+        handler.RejectQuota = 1;
+        handler.RotatedGrantOffline = true;
+        var retryUnavailable = await FailureAsync(() => network.RefreshAsync(expired, ct));
+        Check(!retryUnavailable.NeedsAuth && handler.Renewals == beforeRetry + 2 && handler.RejectQuota == 0 &&
+            retryUnavailable.Updated is { Email: Email, RefreshToken: "1/sample-rotated", AccessToken: "sample-renewed",
+                ExpiresAt: > 0, OAuthClientId: ClientId },
+            "首次续期并核对身份成功，额度 401 导致的第二次续期失败时保留已核验凭据");
+        handler.RotatedGrantOffline = false;
+        using (var identityCancel = CancellationTokenSource.CreateLinkedTokenSource(ct)) {
+            handler.CancelIdentity = identityCancel;
+            try {
+                await network.RefreshAsync(expired, identityCancel.Token);
+                throw new InvalidOperationException("身份校验时没有响应取消");
+            } catch (OperationCanceledException ex) when (identityCancel.IsCancellationRequested && !ct.IsCancellationRequested) {
+                Check(ex.CancellationToken == identityCancel.Token && ex is AgCancellationException { Updated: {
+                    Email: Email, RefreshToken: "1/sample-rotated", AccessToken: "", ExpiresAt: 0, OAuthClientId: ClientId
+                } }, "轮换后取消身份校验，只保留新刷新令牌，不使用未核验的访问令牌");
+            } finally { handler.CancelIdentity = null; }
+        }
+        using (var quotaCancel = CancellationTokenSource.CreateLinkedTokenSource(ct)) {
+            handler.CancelQuota = quotaCancel;
+            try {
+                await network.RefreshAsync(expired, quotaCancel.Token);
+                throw new InvalidOperationException("额度查询时没有响应取消");
+            } catch (OperationCanceledException ex) when (quotaCancel.IsCancellationRequested && !ct.IsCancellationRequested) {
+                Check(ex.CancellationToken == quotaCancel.Token && ex is AgCancellationException { Updated: {
+                    Email: Email, RefreshToken: "1/sample-rotated", AccessToken: "sample-renewed", ExpiresAt: > 0, OAuthClientId: ClientId
+                } }, "轮换后取消额度查询，保留新刷新令牌和已核验的访问令牌");
+            } finally { handler.CancelQuota = null; }
+        }
+        handler.RotateGrant = false;
+        handler.Revoke = true;
+        var revoked = await FailureAsync(() => network.ValidateAsync(expired, ct));
+        Check(revoked.NeedsAuth && !revoked.RequiresVerification, "服务端撤销授权后需重新授权");
+        handler.Revoke = false;
+        handler.Timeout = true;
+        var timedOut = await FailureAsync(() => network.ValidateAsync(expired, ct));
+        Check(!timedOut.NeedsAuth && !timedOut.RequiresVerification, "续期超时不标记为授权失效");
+        handler.Timeout = false;
+        var root = SecureFiles.ResolveStorageRoot(Path.Combine(Path.GetTempPath(), "star-ag-oauth-" + Guid.NewGuid().ToString("N")));
+        try {
+            var manager = new AntigravityManager(root, network);
+            var beforeImport = handler.Renewals;
+            var imported = await manager.ExecuteAsync("import", text: JsonSerializer.Serialize(new[] {
+                new { email = Email, refresh_token = login.RefreshToken }
+            }), ct: ct);
+            var id = imported.Accounts.Single().Id;
+            Check(handler.Renewals == beforeImport + 1 && imported.RefreshIds?.Single() == id,
+                "导入无客户端标识的 Cockpit 账号时直接续期并只刷新该账号");
+            var again = await manager.ExecuteAsync("import", text: login.RefreshToken, ct: ct);
+            Check(again.Accounts.Single().Id == id, "文本重新导入保留原签发客户端");
+            var exported = (await manager.ExecuteAsync("export", [id], ct: ct)).Content!;
+            Check(AntigravityExchange.Parse(exported).Single().Login.OAuthClientId == ClientId &&
+                !exported.Contains("test-only"), "导出保留客户端标识但不含配置密钥");
+        } finally { SecureFiles.DeleteOwnedDirectory(Path.GetDirectoryName(root)!, root); }
+
+        var beforeCancel = (handler.Codes, handler.Renewals, handler.Identities);
+        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var opened = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var waiting = Network((_, _) => { opened.SetResult(); return Task.CompletedTask; }).AuthorizeAsync(cancel.Token);
+        await opened.Task.WaitAsync(ct);
+        cancel.Cancel();
+        try { await waiting.WaitAsync(ct); throw new InvalidOperationException("未取消等待中的浏览器授权"); }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { }
+        Check((handler.Codes, handler.Renewals, handler.Identities) == beforeCancel, "取消后不交换令牌");
+        var timeout = await FailureAsync(() => Network((_, _) => throw new TaskCanceledException()).AuthorizeAsync(ct));
+        Check(!timeout.NeedsAuth && timeout.Message.Contains("超时") &&
+            (handler.Codes, handler.Renewals, handler.Identities) == beforeCancel, "浏览器授权超时不触发令牌交换");
+    }
+
+    private static async Task CheckRenewalCompatibilityAsync()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var ct = deadline.Token;
+        var login = new AgCredential(Email, "sample-first", "1/sample-refresh",
+            DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 899, OAuthClientId: ClientId);
+        AntigravityNetwork Network(HttpClient client) => new(client, () => null,
+            oauth: new AgGoogleOAuth(ClientId, "test-only", (_, _) => throw new InvalidOperationException("续期不得打开浏览器")));
+
+        foreach (var status in new[] { 408, 429, 503, 0 }) {
+            var handler = new GoogleFixture { TokenStatus = status, Timeout = status == 0, AllowOriginalAccess = true };
+            using var client = new HttpClient(handler);
+            var network = Network(client);
+            var saved = await network.ValidateAsync(login, ct);
+            Check(saved.AccessToken == login.AccessToken && saved.RefreshToken == login.RefreshToken && handler.Renewals == 1,
+                "暂时续期失败仍可用未到期访问令牌，且不会丢掉原刷新令牌");
+            var quota = await network.RefreshAsync(login, ct);
+            Check(quota.Credential.RefreshToken == login.RefreshToken && quota.Quotas.Length == 1 && handler.Renewals == 2,
+                "提前续期临时失败后仍能查询额度");
+            foreach (var seconds in new[] { -1, 0, 30 }) {
+                var identities = handler.Identities;
+                var failure = await FailureAsync(() => network.ValidateAsync(login with { ExpiresAt = DateTimeOffset.UtcNow.ToUnixTimeSeconds() + seconds }, ct));
+                Check(!failure.NeedsAuth && failure.TransientOAuth && handler.Identities == identities,
+                    "访问令牌已到期或不足安全余量时不得回退使用");
+            }
+            var mismatch = await FailureAsync(() => network.ValidateAsync(login with { Email = "other@example.test" }, ct));
+            Check(mismatch.NeedsAuth && mismatch.Updated == null, "提前续期回退仍核对邮箱，不接受跨账号身份");
+        }
+
+        var recoverable = new GoogleFixture { RevokeOnce = 1 };
+        using (var client = new HttpClient(recoverable)) {
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            var saved = await Network(client).ValidateAsync(login, ct);
+            Check(recoverable.Renewals == 2 && saved.AccessToken == "sample-renewed" && watch.ElapsedMilliseconds >= 450,
+                "首次 invalid_grant 延迟 500 毫秒确认一次，成功不误判撤销");
+        }
+        var revoked = new GoogleFixture { Revoke = true };
+        using (var client = new HttpClient(revoked)) {
+            var failure = await FailureAsync(() => Network(client).ValidateAsync(login, ct));
+            Check(failure.NeedsAuth && revoked.Renewals == 2 && revoked.Identities == 0 && failure.Updated == null,
+                "持续 invalid_grant 只确认一次，第二次撤销必须重新授权，不回退未到期令牌");
+        }
+        foreach (var status in new[] { 400, 503 }) {
+            var invalidClient = new GoogleFixture { TokenStatus = status, TokenError = "invalid_client" };
+            using var client = new HttpClient(invalidClient);
+            var failure = await FailureAsync(() => Network(client).ValidateAsync(login, ct));
+            Check(!failure.TransientOAuth && invalidClient.Renewals == 1 && invalidClient.Identities == 0,
+                "明确客户端错误不能伪装成暂时失败后继续使用旧令牌");
+        }
+        using (var cancellation = CancellationTokenSource.CreateLinkedTokenSource(ct)) {
+            var cancelled = new GoogleFixture { Revoke = true, OnRevoked = () => cancellation.CancelAfter(50) };
+            using var client = new HttpClient(cancelled);
+            try {
+                await Network(client).ValidateAsync(login, cancellation.Token);
+                throw new InvalidOperationException("撤销确认等待应可以取消");
+            } catch (OperationCanceledException) when (cancellation.IsCancellationRequested && !ct.IsCancellationRequested) {
+                Check(cancelled.Renewals == 1 && cancelled.Identities == 0, "取消停止撤销确认，不执行第二次续期也不误报失效");
+            }
+        }
+    }
+
     internal static async Task RunAsync()
     {
+        await CheckGoogleOAuthAsync();
+        await CheckRenewalCompatibilityAsync();
         var handler = new FakeHandler();
         using var client = new HttpClient(handler);
         var homes = new HashSet<string>();
-        var login = false;
-        var fail = "";
+        var queried = 0;
         var version = "agy v1.5.22";
-        using var cancel = new CancellationTokenSource();
+        var issuer = new AgGoogleOAuth(ClientId, "test-only", (_, _) => throw new InvalidOperationException("刷新额度不应请求浏览器授权"));
         var cli = new AntigravityNetwork(client, () => "test-agy", async (start, ct) => {
             var env = start.Environment;
             var home = start.WorkingDirectory;
@@ -82,29 +373,21 @@ internal static class AntigravityNetworkChecks
                 return (0, version, "");
             }
             Check(homes.Contains(home), "使用当前临时目录");
-            if (command == "login") {
-                Check(!File.Exists(path) && !env.ContainsKey("AGY_CLI_NONINTERACTIVE_HEADLESS"), "浏览器授权使用空白目录");
-                login = true;
-            } else {
-                Check(start.ArgumentList.SequenceEqual(new[] { "usage", "--json" }), "官方额度命令");
-                using var payload = JsonDocument.Parse(await File.ReadAllBytesAsync(path, ct));
-                Check(payload.RootElement.GetProperty("token").GetProperty("refresh_token").GetString() is "sample-refresh" or "sample-old", "续期凭据");
-            }
-            if (fail == "cancel") { cancel.Cancel(); ct.ThrowIfCancellationRequested(); }
-            if (fail == "invalid") return (1, "", "invalid_grant sample-old");
-            await File.WriteAllBytesAsync(path, AntigravityDesktop.SerializeCredential(Current, true), ct);
-            if (fail == "verify") return (1, "", "Verify your account");
-            return (0, command == "login" ? "" : Usage, "");
-        });
+            Check(start.ArgumentList.SequenceEqual(new[] { "usage", "--json" }) &&
+                env["AGY_CLI_NONINTERACTIVE_HEADLESS"] == "1", "组件仅用于无交互额度查询");
+            using var payload = JsonDocument.Parse(await File.ReadAllBytesAsync(path, ct));
+            Check(payload.RootElement.GetProperty("token").GetProperty("access_token").GetString() == Current.AccessToken,
+                "额度查询使用当前账号");
+            queried++;
+            return (0, Usage, "");
+        }, oauth: issuer);
 
         var ct = CancellationToken.None;
-        var authorized = await cli.AuthorizeAsync(ct);
-        Check(login && authorized.Email == Email && authorized.Name == "用户" && authorized.IdToken == "sample-id", "官方登录及身份确认");
-        var expired = new AgCredential(Email, "", "sample-old");
-        var imported = await cli.ValidateAsync(expired, ct);
-        Check(imported.AccessToken == Current.AccessToken && imported.RefreshToken == Current.RefreshToken, "仅凭刷新令牌导入");
-        Check((await cli.ValidateAsync(expired with { Email = "" }, ct)).Email == Email, "补齐邮箱");
-        var snapshot = await cli.RefreshAsync(expired, ct);
+        var validated = await cli.ValidateAsync(Current, ct);
+        Check(homes.Count == 0 && validated.Email == Email && validated.OAuthClientId == ClientId,
+            "旧账号绑定当前授权客户端，验证不启动已安装的组件");
+        var snapshot = await cli.RefreshAsync(Current, ct);
+        Check(queried == 1 && snapshot.Credential.OAuthClientId == ClientId, "官方组件仅查额度，保留原签发客户端");
         Check(snapshot.Plan == "ULTRA 20X" && snapshot.Credential.ProjectId == "example-project", "付费套餐及项目");
         Check(snapshot.Quotas.SequenceEqual(new[] {
             new AgQuota("Gemini", 72, 1893456000), new AgQuota("Gemini", 2, 0, "Weekly"),
@@ -112,31 +395,8 @@ internal static class AntigravityNetworkChecks
         }), "官方双模型双窗口与重置时间");
         var mismatch = await FailureAsync(() => cli.ValidateAsync(Current with { Email = "wrong@example.test" }, ct));
         Check(mismatch.NeedsAuth && mismatch.Updated == null, "拒绝其他账号");
-        var attempts = 0;
-        handler.Reply = _ => ++attempts == 1 ? (401, "sample-access") : (200, User);
-        Check((await cli.ValidateAsync(Current, ct)).Email == Email && attempts == 2, "遇到 401 后用官方客户端续期并重新核对邮箱");
-        fail = "cancel";
-        try { await cli.AuthorizeAsync(cancel.Token); throw new InvalidOperationException("未按用户要求取消授权"); }
-        catch (OperationCanceledException) when (cancel.IsCancellationRequested) { }
-        fail = "invalid";
-        var revoked = await FailureAsync(() => cli.ValidateAsync(expired, ct));
-        Check(revoked.NeedsAuth && !revoked.RequiresVerification, "失效凭据");
-        fail = "verify";
-        handler.Reply = action => action == "userinfo" ? (200, User) : (403, Verify);
-        var blocked = await FailureAsync(() => cli.ValidateAsync(expired, ct));
-        Check(blocked.RequiresVerification && !blocked.NeedsAuth && blocked.Updated?.AccessToken == Current.AccessToken &&
-            blocked.VerificationUrl == "https://accounts.google.com/verify?flow=example", "网页验证保留已核对的新凭据");
-        fail = "";
-        handler.Reply = action => action == "userinfo" ? (200, User) : (403, """{"error":{"reason":"TOS_VIOLATION"}}""");
-        var terms = await FailureAsync(() => cli.RefreshAsync(expired, ct));
-        Check(!terms.RequiresVerification && !terms.NeedsAuth && terms.Message.Contains("服务条款") && terms.Updated?.RefreshToken == Current.RefreshToken,
-            "区分服务条款限制并保留续期结果");
         version = "1.5.21";
-        Check((await FailureAsync(() => cli.AuthorizeAsync(ct))).Message.Contains("1.5.22"), "拒绝旧版本");
-        Check(homes.All(home => !Directory.Exists(home)), "所有临时目录均已清理");
-
-        var direct = new AntigravityNetwork(client, () => null, (_, _) => throw new InvalidOperationException("不应启动 CLI"));
-        Check(!(await FailureAsync(() => direct.ValidateAsync(expired, ct))).NeedsAuth, "缺少 CLI 不标记为登录失效");
+        var direct = new AntigravityNetwork(client, () => null, (_, _) => throw new InvalidOperationException("不应启动 CLI"), oauth: issuer);
         handler.Reply = action => action switch {
             "loadCodeAssist" => (200, Tier.Replace("g1-ultra-tier", "g1-ultra-lite-tier")),
             "retrieveUserQuotaSummary" => (200, """
@@ -147,6 +407,9 @@ internal static class AntigravityNetworkChecks
                 """),
             _ => throw new InvalidOperationException("无需回退")
         };
+        var fallback = await cli.RefreshAsync(Current, ct);
+        Check(queried == 1 && fallback.Quotas.Length == 5, "组件版本过低时回退网页额度，不强制安装");
+        Check(homes.All(home => !Directory.Exists(home)), "所有临时目录均已清理");
         var summary = await direct.RefreshAsync(Current, ct);
         Check(summary.Plan == "ULTRA 5X" && summary.Quotas.SequenceEqual(new[] {
             new AgQuota("Gemini", 29), new AgQuota("Gemini", 40, 0, "Weekly"), new AgQuota("Claude", 0),
@@ -175,8 +438,9 @@ internal static class AntigravityNetworkChecks
             "网页验证时提取错误提示内的 Google 地址，并保留已识别套餐");
         handler.Reply = _ => (403, """{"error":{"details":[{"reason":"VALIDATION_REQUIRED"}]}}""");
         Check((await FailureAsync(() => direct.RefreshAsync(Current, ct))).RequiresVerification, "只有验证原因代码也能区分");
-        handler.Reply = _ => (401, "sample-access");
-        Check((await FailureAsync(() => direct.RefreshAsync(Current, ct))).NeedsAuth, "拒绝访问令牌");
+        handler.Reply = _ => (403, """{"error":{"reason":"TOS_VIOLATION"}}""");
+        var terms = await FailureAsync(() => direct.RefreshAsync(Current, ct));
+        Check(!terms.RequiresVerification && !terms.NeedsAuth && terms.Message.Contains("服务条款"), "服务条款限制不误判成凭据失效");
         handler.Reply = _ => throw new HttpRequestException("sample-access");
         Check(!(await FailureAsync(() => direct.RefreshAsync(Current, ct))).NeedsAuth, "断网不标记为授权失效");
         Console.WriteLine("Antigravity 浏览器授权、续期、额度与网页验证离线检查通过。");

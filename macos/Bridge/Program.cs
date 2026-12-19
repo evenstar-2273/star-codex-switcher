@@ -22,6 +22,8 @@ internal static class Program
     public static int Main(string[] args)
     {
         if (args.SequenceEqual(["--protocol-check"])) {
+            try { _ = AgGoogleOAuth.Load(); }
+            catch (AgException ex) { Console.Error.WriteLine(ex.Message); return 1; }
             Console.WriteLine("PASS: shared account bridge; schema 1; ARM64/x64 use identical linked business sources."); return 0;
         }
         if (!OperatingSystem.IsMacOS()) { Console.Error.WriteLine("此组件仅用于 macOS。"); return 1; }
@@ -54,7 +56,7 @@ internal static class Program
         if (!File.Exists(host)) throw new IOException("账号运行组件缺失，请重新安装应用。");
         var active = SecureFiles.ResolveStorageRoot(Environment.GetEnvironmentVariable("CODEX_HOME") ?? Path.Combine(home, ".codex"));
         client = new GuardedAccountClient(host, data, active, desktop: new Desktop(), authorizationAccentPreference: () => accent);
-        antigravity = new AntigravityBridge(data);
+        antigravity = new AntigravityBridge(data, message => Send(new { kind = "agProgress", message }));
         client.Changed += Snapshot; client.SwitchProgressChanged += progress => Send(new { kind = "progress", progress });
         var context = SynchronizationContext.Current!;
         _ = Task.Run(async () => {

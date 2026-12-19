@@ -92,6 +92,7 @@ internal static class AntigravityManagerChecks
             var second = Row(await manager.ExecuteAsync("list"), Second).Id;
             await CheckSwitch(manager, network, desktop, first, second);
             await CheckVerification(manager, network, desktop, first);
+            await CheckCancelledRotation(manager, network, desktop, root, first);
             await CheckDeletion(manager, network, first, second);
             var reloaded = await new AntigravityManager(root, network, desktop).ExecuteAsync("list");
             Check(reloaded.Accounts.All(a => a.Id != second) && Row(reloaded).Id == first && reloaded.CliAvailable,
@@ -105,7 +106,8 @@ internal static class AntigravityManagerChecks
     private static async Task CheckExchange(AntigravityManager manager, FakeNetwork network, Guid first)
     {
         foreach (var invalid in new[] { "[]", "{", "null", """{"email":"非法邮箱","refresh_token":"1/fake-refresh"}""",
-                     """{"email":"empty@example.invalid"}""", """{"refresh_token":"1/fake-refresh","tags":[23]}""" })
+                     """{"email":"empty@example.invalid"}""", """{"refresh_token":"1/fake-refresh","tags":[23]}""",
+                     """{"oauth_client_id":"first","token":{"refresh_token":"1/fake-refresh","oauth_client_id":"second"}}""" })
             await Reject(manager.ExecuteAsync("import", text: invalid), "无效导入应被拒绝。");
 
         var pending = Row(await manager.ExecuteAsync("import", text: Pending), Pending);
@@ -202,6 +204,31 @@ internal static class AntigravityManagerChecks
         network.Validate = login => Task.FromResult(login);
     }
 
+    private static async Task CheckCancelledRotation(AntigravityManager manager, FakeNetwork network,
+        FakeDesktop desktop, string root, Guid id)
+    {
+        foreach (var action in new[] { "refresh", "switch" }) {
+            using var cancellation = new CancellationTokenSource();
+            var before = Row(await manager.ExecuteAsync("list"));
+            var attempts = desktop.Attempts;
+            var rotated = Login(First, "cancelled-" + action) with { AccessToken = "", ExpiresAt = 0 };
+            network.Validate = _ => { cancellation.Cancel(); throw new AgCancellationException(rotated, cancellation.Token); };
+            network.Refresh = _ => { cancellation.Cancel(); throw new AgCancellationException(rotated, cancellation.Token); };
+            var cancelled = false;
+            try { await manager.ExecuteAsync(action, [id], ct: cancellation.Token).WaitAsync(Timeout); }
+            catch (OperationCanceledException) { cancelled = true; }
+            Check(cancelled, "轮换令牌后取消仍应返回取消，不能变成操作失败。");
+            var reloaded = new AntigravityManager(root, network, desktop);
+            var after = Row(await reloaded.ExecuteAsync("list"));
+            var saved = AntigravityExchange.Parse((await reloaded.ExecuteAsync("export", [id])).Content!)[0];
+            Check(saved.Login.RefreshToken == rotated.RefreshToken && after.Error == before.Error &&
+                after.NeedsAuth == before.NeedsAuth && after.Current == before.Current && desktop.Attempts == attempts,
+                "取消必须保存已轮换令牌，不能新增错误提示或继续启动客户端。");
+        }
+        network.Validate = login => Task.FromResult(login);
+        network.Refresh = login => Task.FromResult(Quota(login));
+    }
+
     private static async Task CheckVerification(AntigravityManager manager, FakeNetwork network, FakeDesktop desktop, Guid id)
     {
         foreach (var unsafeLink in new[] { "file:///demo", "http://accounts.google.com", "https://google.com.example.invalid",
@@ -251,6 +278,7 @@ internal static class AntigravityManagerChecks
 
     private static async Task CheckDeletion(AntigravityManager manager, FakeNetwork network, Guid first, Guid second)
     {
+        var before = AntigravityExchange.Parse((await manager.ExecuteAsync("export", [first])).Content).Single();
         await Reject(manager.ExecuteAsync("purge", [first]), "不可直接彻底删除正常账号。");
         var deleted = Row(await manager.ExecuteAsync("delete", [first]));
         Check(!deleted.Current && deleted.DeletedAt > 0, "当前账号移入回收站后应取消当前标记。");
@@ -263,7 +291,7 @@ internal static class AntigravityManagerChecks
         var imported = Row(await manager.ExecuteAsync("import", text: First));
         var original = AntigravityExchange.Parse((await manager.ExecuteAsync("export", [first])).Content).Single();
         Check(imported.DeletedAt == 0 && imported.Id == first && !imported.NeedsAuth &&
-            original.Login.RefreshToken == "1/fake-refresh-challenge",
+            original.Login.RefreshToken == before.Login.RefreshToken,
             "重新导入回收站邮箱应恢复原账号及凭据。");
 
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

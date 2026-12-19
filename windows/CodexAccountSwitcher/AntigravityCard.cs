@@ -149,10 +149,9 @@ public sealed partial class MainWindow
                 foreach (var button in issue.Children.OfType<Button>()) {
                     button.SetResourceReference(Control.ForegroundProperty, "Warning"); button.SetResourceReference(Control.BorderBrushProperty, "Warning");
                 }
-            } else if (a.NeedsAuth) issue.Children.Add(AgButton("重新授权", "\uE77B", () => {
-                if (agCliAvailable) _ = AgRun("authorize", ids);
-                else AgConfigure();
-            }));
+            } else if (a.NeedsAuth) {
+                issue.Children.Add(AgButton("重新授权", "\uE77B", () => _ = AgRun("authorize", ids)));
+            }
             var hint = Text(a.RequiresVerification
                 ? a.VerificationUrl != null ? "请用对应的 Google 账号完成验证，再刷新额度。" : "请在 Antigravity 中完成 Google 验证，再刷新额度。"
                 : a.Error + (a.Quotas.Length > 0 ? " 显示上次额度。" : ""), 13);

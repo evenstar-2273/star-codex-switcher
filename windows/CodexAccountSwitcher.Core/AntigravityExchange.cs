@@ -17,6 +17,7 @@ internal static class AntigravityExchange
         JsonSerializer.Serialize(items.Select(item => new {
             email = item.Account.Email,
             refresh_token = EmptyToNull(item.Credential.RefreshToken),
+            oauth_client_id = item.Credential.OAuthClientId,
             pending_oauth = item.Credential.RefreshToken.Length == 0 ? (bool?)true : null,
             tags = item.Account.Tags.Length > 0 ? item.Account.Tags : null,
             notes = EmptyToNull(item.Account.Note),
@@ -89,7 +90,10 @@ internal static class AntigravityExchange
         var pending = refresh.Length == 0 && email.Length > 0 && obj["pending_oauth"]?.GetValue<bool>() == true;
         if (!pending && refresh.Length == 0) throw Invalid();
         // Untrusted imports can mix unrelated tokens. Derive identity from the refresh grant only.
-        var input = new AgCredential(email, "", refresh);
+        var client = Field(obj, "oauth_client_id", 256);
+        var nestedClient = Field(token, "oauth_client_id", 256);
+        if (client.Length > 0 && nestedClient.Length > 0 && client != nestedClient) throw Invalid();
+        var input = new AgCredential(email, "", refresh, OAuthClientId: EmptyToNull(client.Length > 0 ? client : nestedClient));
         return new(input, Field(obj, "notes", 1000), Tags(obj), Field(obj, "group", 64), pending);
     }
 }

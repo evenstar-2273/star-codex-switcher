@@ -47,7 +47,7 @@ $nsisPath = (Get-Command makensis).Source
 ./scripts/package-installed.ps1 -SwiftRuntimeDirectory ./windows/artifacts/installer-runtime -Dotnet $dotnetPath -Makensis $nsisPath -OutputDirectory ./windows/artifacts/release
 ```
 
-当前版本为 `1.0.24`。内部 `FileVersion` 使用四段形式（如 `1.0.24.0`），文件名和 Release tag 使用三段形式（如 `v1.0.24`）。可以通过 `-ReleaseTag` 显式指定；必须与实际 GitHub Release tag 完全一致。
+当前版本为 `1.0.25`。内部 `FileVersion` 使用四段形式（如 `1.0.25.0`），文件名和 Release tag 使用三段形式（如 `v1.0.25`）。可以通过 `-ReleaseTag` 显式指定；必须与实际 GitHub Release tag 完全一致。
 
 1.0.20 的交付名称如下；仓库地址中的 `star-codex-switcher` 保持不变：
 

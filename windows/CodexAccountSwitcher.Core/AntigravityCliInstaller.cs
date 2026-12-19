@@ -13,7 +13,7 @@ public static class AntigravityCliInstaller
     private const long MaxBinary = 1024L * 1024 * 1024;
     private static readonly SemaphoreSlim InstallLock = new(1, 1);
 
-    public static Task<string> InstallAsync(string directory, CancellationToken ct)
+    public static Task<string> InstallAsync(string directory, CancellationToken ct, Action<string>? progress = null)
     {
         var slug = RuntimeInformation.ProcessArchitecture switch {
             Architecture.X64 when OperatingSystem.IsWindows() => "windows_amd64",
@@ -24,10 +24,11 @@ public static class AntigravityCliInstaller
         var handler = WindowsHttp.Handler();
         handler.AllowAutoRedirect = false;
         handler.UseCookies = false;
-        return InstallAsync(directory, slug, handler, ct);
+        return InstallAsync(directory, slug, handler, ct, progress);
     }
 
-    internal static async Task<string> InstallAsync(string directory, string slug, HttpMessageHandler handler, CancellationToken ct)
+    internal static async Task<string> InstallAsync(string directory, string slug, HttpMessageHandler handler, CancellationToken ct,
+        Action<string>? progress = null)
     {
         using var client = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
         await InstallLock.WaitAsync(ct);
@@ -45,6 +46,7 @@ public static class AntigravityCliInstaller
             if (!Directory.Exists(directory)) SecureFiles.CreatePrivateDirectory(directory);
 
             using var manifest = new MemoryStream();
+            progress?.Invoke("正在检查官方额度查询工具…");
             using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(token)) {
                 timeout.CancelAfter(TimeSpan.FromSeconds(45));
                 await DownloadAsync(client, new Uri($"https://{ManifestHost}/manifests/{slug}.json"), manifest, MaxManifest, timeout.Token);
@@ -64,7 +66,9 @@ public static class AntigravityCliInstaller
             var staged = mac ? payload + ".bin" : payload;
             try {
                 await using (var file = new FileStream(payload, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 65536, true)) {
-                    await DownloadAsync(client, url, file, MaxBinary, token);
+                    progress?.Invoke("正在下载官方额度查询工具…");
+                    await DownloadAsync(client, url, file, MaxBinary, token, progress);
+                    progress?.Invoke("正在校验官方额度查询工具…");
                     file.Position = 0;
                     var actual = await SHA512.HashDataAsync(file, token);
                     if (!CryptographicOperations.FixedTimeEquals(actual, Convert.FromHexString(hash)))
@@ -97,7 +101,8 @@ public static class AntigravityCliInstaller
 
     private static AgException InvalidPackage() => new("官方 Antigravity CLI 安装包格式、大小或版本不符合要求。");
 
-    private static async Task DownloadAsync(HttpClient client, Uri url, Stream output, long limit, CancellationToken ct)
+    private static async Task DownloadAsync(HttpClient client, Uri url, Stream output, long limit, CancellationToken ct,
+        Action<string>? progress = null)
     {
         using var idle = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var token = idle.Token;
@@ -120,13 +125,20 @@ public static class AntigravityCliInstaller
             await using var input = await response.Content.ReadAsStreamAsync(token);
             var buffer = new byte[65536];
             long total = 0;
+            long lastProgress = -1;
             while (true) {
                 idle.CancelAfter(TimeSpan.FromSeconds(60));
                 var count = await input.ReadAsync(buffer, token);
                 if (count == 0) break;
                 total += count;
-                if (total > limit) throw InvalidPackage();
+                if (total > limit || total > expected) throw InvalidPackage();
                 await output.WriteAsync(buffer.AsMemory(0, count), token);
+                if (progress != null) {
+                    var value = expected is long length ? total * 100 / length : total / (1024 * 1024);
+                    if (value == lastProgress) continue;
+                    lastProgress = value;
+                    progress(expected.HasValue ? $"正在下载官方额度查询工具 · {value}%" : $"正在下载官方额度查询工具 · {value} MB");
+                }
             }
             if (total == 0 || expected != null && total != expected) throw InvalidPackage();
             return;

@@ -15,6 +15,7 @@ struct AgAccountPanel: View {
     @State private var busy = false
     @State private var failure: String?
     @State private var cancelling = false
+    @State private var startedAt = Date.now
 
     private var first: AgAccount? { panel.accounts.first }
     private var title: String {
@@ -42,7 +43,7 @@ struct AgAccountPanel: View {
                 if busy { ProgressView().controlSize(.small) }
                 if busy, let operation = model.agOperation, ["authorize", "import", "local", "installCli"].contains(operation) {
                     let label = operation == "authorize" ? "取消授权" : operation == "installCli" ? "取消安装" : "取消操作"
-                    Button(cancelling ? "正在取消…" : label) { cancel() }.disabled(cancelling)
+                    Button(cancelling ? "正在取消…" : label) { cancel() }.keyboardShortcut(.cancelAction).disabled(cancelling)
                 } else {
                     Button("关闭") { dismiss() }.keyboardShortcut(.cancelAction).disabled(busy)
                 }
@@ -53,6 +54,7 @@ struct AgAccountPanel: View {
             }
             Divider()
             content.disabled(busy)
+            loginStatus
             if let failure {
                 Label(failure, systemImage: "exclamationmark.circle").foregroundStyle(.orange)
                     .fixedSize(horizontal: false, vertical: true)
@@ -69,6 +71,24 @@ struct AgAccountPanel: View {
                 }
             }
             .onChange(of: tab) { _, _ in failure = nil }
+            .onDisappear {
+                if busy && !cancelling && model.agOperation == "authorize" { cancel() }
+            }
+    }
+
+    @ViewBuilder private var loginStatus: some View {
+        if panel.kind == .add || panel.kind == .authorize || panel.kind == .switchAccount {
+            if busy, let progress = model.agProgress {
+                TimelineView(.periodic(from: startedAt, by: 1)) { tick in
+                    let elapsed = max(0, Int(tick.date.timeIntervalSince(startedAt)))
+                    HStack {
+                        Text(cancelling ? "正在取消…" : progress).fixedSize(horizontal: false, vertical: true)
+                        Spacer()
+                        Text("已用 \(elapsed) 秒").font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                    }.padding(10).background(.blue.opacity(0.09), in: RoundedRectangle(cornerRadius: 9))
+                }
+            }
+        }
     }
 
     @ViewBuilder private var content: some View {
@@ -114,25 +134,27 @@ struct AgAccountPanel: View {
     }
 
     @ViewBuilder private var authorization: some View {
-        if !model.agCliAvailable {
-            cli
+        Text(panel.kind == .authorize
+            ? "请在 Google 授权页选择上方账号，以更新该账号的登录凭据。"
+            : "将在默认浏览器中打开 Google 授权页。授权已有账号会更新登录凭据，不会切换桌面版登录。")
+        if busy {
+            if !cancelling { Text("浏览器打开后，请在 10 分钟内完成授权。").font(.caption).foregroundStyle(.secondary) }
         } else {
-            Text(panel.kind == .authorize ? "请在浏览器中登录该账号，以更新保存的凭据。" : "在默认浏览器中完成 Google 授权，已有账号将更新凭据。")
-            if busy { Label("正在等待授权，请在浏览器中继续…", systemImage: "globe") }
-            else { primary("打开浏览器授权", action: "authorize") }
+            Text("授权结果会自动回传到本机，无需额外配置。").font(.caption).foregroundStyle(.secondary)
+            primary("打开浏览器授权", action: "authorize")
         }
     }
 
     private var cli: some View {
         VStack(alignment: .leading, spacing: 12) {
-            if model.agCliAvailable {
+            if model.agCliGuide.available {
                 Text("已找到 agy。如果版本过低，可安装并改用本工具目录中的官方版本。")
             }
-            AgInstallPrompt(installing: model.agOperation == "installCli") {
+            AgInstallPrompt(installing: model.agOperation == "installCli", progress: model.agProgress) {
                 perform {
                     try await model.agRequest("installCli")
-                    if !model.agCliAvailable { failure = "未找到安装的 agy，请重新检测或指定路径。"; return }
-                    if panel.kind == .cli { completed() }
+                    guard model.agCliGuide.available else { failure = "未找到安装的 agy，请重新检测或指定路径。"; return }
+                    completed()
                 }
             }.padding(12).background(.blue.opacity(0.10), in: RoundedRectangle(cornerRadius: 10))
             Text("仅选择从官方渠道安装的 agy 可执行文件。").foregroundStyle(.secondary)
@@ -155,8 +177,8 @@ struct AgAccountPanel: View {
     private func configure(_ path: String) {
         perform {
             try await model.agRequest("cli", text: path)
-            if !model.agCliAvailable { failure = "未找到 agy，请检查安装位置。"; return }
-            if panel.kind == .cli { completed() }
+            guard model.agCliGuide.available else { failure = "未找到 agy，请检查安装位置。"; return }
+            completed()
         }
     }
 
@@ -300,13 +322,18 @@ struct AgAccountPanel: View {
 
     private func perform(_ operation: @escaping @MainActor () async throws -> Void) {
         guard !busy else { return }
+        startedAt = .now
         busy = true; failure = nil
         Task {
             defer { busy = false; cancelling = false }
             do { try await operation() }
             catch let error as MacFailure {
-                if cancelling && error.message == "已取消操作。" { dismiss() }
-                else { failure = error.localizedDescription }
+                if cancelling && error.message == "已取消操作。" {
+                    if panel.kind == .authorize || (panel.kind == .add && tab == 0) { model.agMessage = "已取消授权。" }
+                    else if panel.kind == .cli { model.agMessage = "已取消安装。" }
+                    else { model.agMessage = "已停止操作，已保存的账号仍会保留。" }
+                    dismiss()
+                } else { failure = error.localizedDescription }
             }
             catch { failure = "操作失败，请检查文件权限后重试。" }
         }

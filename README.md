@@ -30,11 +30,13 @@
 
 ## Antigravity 账号总览
 
-1. 安装 [Antigravity 桌面版](https://antigravity.google/docs/getting-started/)。本工具用官方 agy 1.5.22 或更高版本完成浏览器授权、令牌续期和额度查询。未自动识别时，可选择已有程序路径或点「一键安装」。安装前会按官方清单核对 SHA-512，只写入本工具的私有目录。
-2. 点 Antigravity 图标，选择「添加账号」和「浏览器授权」，在 Google 页面选择对应账号。也可以导入 Cockpit JSON、获取本地桌面登录文件或先填邮箱待授权。重复授权会更新同一邮箱的记录。
+1. 点 Antigravity 图标，选择「添加账号 → 浏览器授权」，在 Google 页面选择账号。重复授权会更新同一邮箱的记录。也可以导入 Cockpit JSON、获取本地桌面登录文件，或先填邮箱待授权。
+2. 浏览器授权、重新授权、令牌续期和导入均不需要安装或下载 agy。应用直接打开 Google 授权页面，在本机接收回调并核对邮箱。可选安装 agy 查询官方额度，未安装或查询失败时使用 HTTP 查询。仅主动点击「一键安装」才会下载。
 3. 账号卡片按服务返回的数据展示模型额度。若显示「需网页验证」，用对应的 Google 账号打开验证页，完成后刷新该账号。没有返回链接时，请在 Antigravity 中完成验证。
-4. 切换前保存工作。确认后工具会请求退出并重新打开 Antigravity 桌面版。Windows 提示「独立登录」时，请通过切换器启动，直接打开可能使用之前的统一登录。
+4. 切换账号需要 [Antigravity 桌面版](https://antigravity.google/docs/getting-started/)。切换前保存工作。确认后工具会请求退出并重新打开桌面版。Windows 提示「独立登录」时，请通过切换器启动，直接打开可能使用之前的统一登录。
 5. 移入回收站仍会在本机保留凭据，彻底删除只清除本工具中的记录。导出的 JSON 包含刷新令牌，请勿分享或上传。
+
+授权流程、桌面客户端配置和权限范围对照 Cockpit Tools v1.6.2 实现，来源及许可见 [Antigravity 兼容说明](docs/antigravity-compatibility.md)。
 
 ## 安装与使用
 
@@ -99,3 +101,5 @@ Mac 版提供 Apple Silicon ARM64 和 Intel x64 两种独立 DMG，需要 macOS 
 - [S 形双箭头与星标图标资源](docs/branding.md)
 
 源码包括 Windows / Mac 原生界面、共享账号核心、安装脚本及合成检查；两个平台分别构建验证，统一发布到 GitHub。
+
+从源码构建前，需通过构建环境变量 `STAR_ANTIGRAVITY_OAUTH_CLIENT_ID`、`STAR_ANTIGRAVITY_OAUTH_CLIENT_SECRET` 提供 OAuth 客户端配置，再运行 `python scripts/prepare-antigravity-oauth.py`。脚本写入已被 Git 忽略的 `.secrets/antigravity-oauth.json`，Windows 与 Mac 构建将其嵌入运行组件；CI 使用 GitHub 加密 Secrets 注入。请勿把配置提交到源码或输出到日志。**下载安装包的用户无需填写配置，仍可直接打开浏览器授权。**

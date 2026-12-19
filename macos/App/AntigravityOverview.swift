@@ -11,6 +11,7 @@ struct AgPanel: Identifiable {
 
 struct AgInstallPrompt: View {
     let installing: Bool
+    let progress: String?
     let install: () -> Void
     @State private var confirming = false
 
@@ -18,8 +19,8 @@ struct AgInstallPrompt: View {
         HStack(spacing: 12) {
             Image(systemName: "terminal").font(.title2).foregroundStyle(.blue)
             VStack(alignment: .leading, spacing: 4) {
-                Text(installing ? "正在下载并校验官方 agy…" : "浏览器授权和续期需要 agy 1.5.22 或更高版本").font(.headline)
-                Text("按官方清单校验 SHA-512，仅安装到本工具的私有目录，不修改系统 PATH。")
+                Text(installing ? (progress ?? "正在下载并校验官方 agy…") : "推荐安装 Antigravity CLI (agy) 查询官方额度").font(.headline)
+                Text(installing ? "按官方清单校验 SHA-512，仅安装到本工具的私有目录，不修改系统 PATH。" : "可以跳过安装，额度仍可正常刷新。")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 0)
@@ -76,17 +77,19 @@ struct AntigravityOverview: View {
             if !model.ready || model.agOperation == "list" {
                 ProgressView("正在读取账号…").frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                if !model.agCliAvailable && !filter.trash {
+                if !filter.trash && model.agCliGuide.isVisible(installing: model.agOperation == "installCli") {
                     HStack {
-                        AgInstallPrompt(installing: model.agOperation == "installCli", install: installCli)
+                        AgInstallPrompt(installing: model.agOperation == "installCli", progress: model.agProgress, install: installCli)
                             .disabled(model.foreground)
                         if model.agOperation == "installCli" {
                             Button(cancellingInstall ? "正在取消…" : "取消安装") { cancelInstall() }
                                 .disabled(cancellingInstall).fixedSize()
                         } else {
                             Button("配置路径") { show(.cli) }.disabled(model.foreground).fixedSize()
+                            Button { model.agCliGuide.skip() } label: { Image(systemName: "xmark") }
+                                .buttonStyle(.plain).help("本次运行不再提示安装").accessibilityLabel("跳过安装")
                         }
-                    }.padding(10).background(.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+                    }.padding(10).background(.blue.opacity(0.09), in: RoundedRectangle(cornerRadius: 10))
                 }
                 toolbar(scope)
                 selectionBar(rows: rows, selected: selected)

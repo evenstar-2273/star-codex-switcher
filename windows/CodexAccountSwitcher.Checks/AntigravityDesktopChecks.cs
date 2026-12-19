@@ -24,9 +24,11 @@ internal static class AntigravityDesktopChecks
     {
         public readonly List<string> Events = [];
         public Action<byte[]>? OnPublish;
+        public Func<byte[]?>? Local;
         public bool FileLoginOnly { get; set; }
         public string? Failure;
-        public void Prepare(string directory, int payloadSize) => Step("prepare");
+        public void Prepare(string directory, byte[] payload, string email) => Step("prepare");
+        public byte[]? ReadLocal(string directory) => Local?.Invoke();
         public Task CloseAsync(CancellationToken cancellationToken) { Step("close"); return Task.CompletedTask; }
         public void Publish(byte[] payload) { OnPublish?.Invoke(payload); Step("publish"); }
         public Task OpenAsync(CancellationToken cancellationToken) { Step("open"); return Task.CompletedTask; }
@@ -71,6 +73,11 @@ internal static class AntigravityDesktopChecks
             Check(host.Events.SequenceEqual(["prepare", "close", "publish", "open"]), "启动和写入顺序错误。");
             Check(await desktop.ReadLocalAsync(default) == (credential with { Email = "" }),
                 "桌面登录文件应可重新解析，由网络层校验邮箱。");
+            host.Local = () => AntigravityDesktop.SerializeCredential(credential with { AccessToken = "native-new" });
+            Check((await desktop.ReadLocalAsync(default)).AccessToken == "native-new", "获取本地账号应优先使用当前系统凭据，不能导入旧回退文件。");
+            host.Local = () => throw new AgException("模拟系统凭据不可访问。");
+            await Reject(() => desktop.ReadLocalAsync(default), "系统凭据读取失败不能静默导入旧账号。");
+            host.Local = null;
             using (var json = JsonDocument.Parse(File.ReadAllBytes(file))) {
                 var payload = json.RootElement;
                 var token = payload.GetProperty("token");
@@ -96,16 +103,11 @@ internal static class AntigravityDesktopChecks
                 isolatedStart.Environment["USERPROFILE"] == root && !isolatedStart.Environment.ContainsKey("JETSKI_OAUTH_TOKEN") &&
                 !isolatedStart.Environment.ContainsKey("GEMINI_HOME") && !isolatedStart.Environment.ContainsKey("ANTIGRAVITY_USER_DATA_DIR"),
                 "独立登录只在本次启动中生效，不得从启动器继承其他登录位置。");
-            Check(!AntigravityDesktopHost.RequiresFileLogin(directory, 2560) &&
-                AntigravityDesktopHost.RequiresFileLogin(directory, 2561), "Windows 登录大小临界值判断错误。");
+            Check(!AntigravityWindowsCredential.IsUnified(directory), "无统一登录标识时应使用旧桌面槽。");
             var unified = Path.Combine(directory, "antigravity-unified-session");
             File.WriteAllText(unified, "marker");
-            Check(AntigravityDesktopHost.RequiresFileLogin(directory, 256) && File.ReadAllText(unified) == "marker",
-                "统一登录启用时不能覆盖默认系统登录。");
-            var marker = Encoding.ASCII.GetBytes(new string('x', 65531) + "AGY_CLI_FORCE_FILE_TOKEN_STORAGE");
-            Check(AntigravityDesktopHost.SupportsFileStorage(new MemoryStream(marker)) &&
-                !AntigravityDesktopHost.SupportsFileStorage(new MemoryStream("unrelated"u8.ToArray())),
-                "跨块标志也应识别，仅使用支持独立登录的版本。");
+            Check(AntigravityWindowsCredential.IsUnified(directory) && File.ReadAllText(unified) == "marker",
+                "统一登录标识应被识别并保留。");
             var closed = new List<(int, nint)>();
             void Close(int pid, nint handle) => closed.Add((pid, handle));
             AntigravityDesktopHost.RequestSingleClose([], Close);
@@ -123,6 +125,11 @@ internal static class AntigravityDesktopChecks
             var desktopStart = AntigravityDesktopHost.LaunchInfo(app, root, false);
             Check(desktopStart.FileName == "/usr/bin/open" && desktopStart.ArgumentList.SequenceEqual(["-n", "-a", app]),
                 "macOS 应通过系统启动完整的应用包。");
+            var encoded = Encoding.UTF8.GetBytes("go-keyring-base64:" + Convert.ToBase64String(cli));
+            Check(AntigravityDesktopKeychain.Decode(encoded).SequenceEqual(cli) &&
+                AntigravityDesktopKeychain.Decode(cli).SequenceEqual(cli), "macOS 原生钥匙串前缀和原始 JSON 必须兼容。");
+            await Reject(() => { AntigravityDesktopKeychain.Decode("go-keyring-base64:invalid"u8.ToArray()); return Task.CompletedTask; },
+                "无效钥匙串编码不能被当作有效登录。");
 #endif
             var project = Path.Combine(directory, "project.json");
             File.WriteAllText(project, "preserve");
@@ -173,7 +180,15 @@ internal static class AntigravityDesktopChecks
             Check(File.ReadAllText(project) == "preserve" && Directory.EnumerateFileSystemEntries(directory)
                     .All(path => path == file || path == project || Path.GetFileName(path) == "antigravity-unified-session"),
                 "不应修改项目文件、其他客户端登录或遗留临时文件。");
+            Check(!AntigravityDesktop.ReplaceFile(project, Encoding.UTF8.GetBytes("stale"), "replacement"u8.ToArray()) &&
+                File.ReadAllText(project) == "preserve", "条件写入不能覆盖比预检更新的文件。");
+            Check(AntigravityDesktop.ReplaceFile(project, "preserve"u8.ToArray(), "replacement"u8.ToArray()) &&
+                !AntigravityDesktop.ReplaceFile(project, "preserve"u8.ToArray(), null) && File.ReadAllText(project) == "replacement",
+                "只有内容符合预期才可提交或回滚，过期回滚不能删除新内容。");
             Console.WriteLine("Antigravity 桌面登录文件、启动顺序与失败还原检查通过。");
+#if !MACOS
+            await AntigravityWindowsCredentialChecks.RunAsync();
+#endif
         } finally {
             SecureFiles.DeleteOwnedDirectory(Path.GetTempPath(), root);
         }

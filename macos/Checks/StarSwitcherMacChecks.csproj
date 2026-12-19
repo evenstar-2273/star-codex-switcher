@@ -5,9 +5,14 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <DefineConstants>$(DefineConstants);MACOS</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../Bridge/StarSwitcherBridge.csproj" />
+    <Compile Include="../../windows/CodexAccountSwitcher.Checks/AntigravityManagerChecks.cs" Link="Shared/AntigravityManagerChecks.cs" />
+    <Compile Include="../../windows/CodexAccountSwitcher.Checks/AntigravityDesktopChecks.cs" Link="Shared/AntigravityDesktopChecks.cs" />
+    <Compile Include="../../windows/CodexAccountSwitcher.Checks/AntigravityNetworkChecks.cs" Link="Shared/AntigravityNetworkChecks.cs" />
+    <Compile Include="../../windows/CodexAccountSwitcher.Checks/AntigravityCliInstallerChecks.cs" Link="Shared/AntigravityCliInstallerChecks.cs" />
     <Compile Include="../../windows/CodexAccountSwitcher.Checks/QuotaNetworkChecks.cs" Link="Shared/QuotaNetworkChecks.cs" />
     <Compile Include="../../windows/CodexAccountSwitcher.Checks/PlanChecks.cs" Link="Shared/PlanChecks.cs" />
     <Compile Include="../../windows/CodexAccountSwitcher.Checks/AccountExportChecks.cs" Link="Shared/AccountExportChecks.cs" />

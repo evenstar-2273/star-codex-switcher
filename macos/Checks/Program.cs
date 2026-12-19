@@ -13,6 +13,10 @@ if (args.FirstOrDefault() == "host" && args.Length == 2) {
     if (await GuardedChecks.RunAsync(Path.GetFullPath(args[1])) != 0) return 1;
     return await NativeAuthorizationChecks.RunAsync(Path.GetFullPath(args[1]));
 }
+await AntigravityNetworkChecks.RunAsync();
+await AntigravityCliInstallerChecks.RunAsync();
+await AntigravityManagerChecks.RunAsync();
+await AntigravityDesktopChecks.RunAsync();
 if (await SubscriptionChecks.RunAsync() != 0 || await ResetCreditsChecks.RunAsync() != 0) return 1;
 await SwitchPresentationChecks.RunAsync();
 return MacStorageChecks.Run();

@@ -106,4 +106,5 @@ internal static class AntigravityCliInstallerChecks
             Console.WriteLine("Antigravity CLI 下载校验、重定向、双架构解压和失败保护离线检查通过。");
         } finally { SecureFiles.DeleteOwnedDirectory(Path.GetDirectoryName(directory)!, directory); }
     }
+
 }

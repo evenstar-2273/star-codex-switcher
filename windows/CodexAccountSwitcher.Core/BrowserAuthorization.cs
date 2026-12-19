@@ -34,42 +34,17 @@ internal sealed class BrowserAuthorization(HttpMessageHandler? handler = null, i
         };
         try {
             await openBrowser(new Uri("https://auth.openai.com/oauth/authorize?" + string.Join('&', fields.Select(p => Uri.EscapeDataString(p.Key) + "=" + Uri.EscapeDataString(p.Value)))), token);
-            while (true) {
-                using var connection = await listener.AcceptTcpClientAsync(token);
-                using var stream = connection.GetStream();
-                using var requestTimeout = CancellationTokenSource.CreateLinkedTokenSource(token);
-                requestTimeout.CancelAfter(TimeSpan.FromSeconds(5));
-                string? code = null; string? providerError = null;
-                try {
-                    var bytes = new List<byte>(); var buffer = new byte[1];
-                    while (bytes.Count < 8192) {
-                        if (await stream.ReadAsync(buffer, requestTimeout.Token) == 0) break;
-                        bytes.Add(buffer[0]);
-                        if (bytes.Count >= 4 && bytes.TakeLast(4).SequenceEqual(new byte[] {13, 10, 13, 10})) break;
-                    }
-                    var first = Encoding.ASCII.GetString(bytes.ToArray()).Split("\r\n")[0].Split(' ');
-                    if (first.Length == 3 && first[0] == "GET" && Uri.TryCreate("http://localhost" + first[1], UriKind.Absolute, out var uri) && uri.AbsolutePath == "/auth/callback") {
-                        var query = Query(uri.Query);
-                        if (query.GetValueOrDefault("state") == state) { code = query.GetValueOrDefault("code"); providerError = query.GetValueOrDefault("error"); }
-                    }
-                    var valid = !string.IsNullOrEmpty(code) || providerError != null;
-                    var body = Encoding.UTF8.GetBytes(CallbackPage(valid, providerError != null, accentPreference?.Invoke()));
-                    var header = Encoding.ASCII.GetBytes($"HTTP/1.1 {(valid ? "200 OK" : "400 Bad Request")}\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'\r\nConnection: close\r\nContent-Length: {body.Length}\r\n\r\n");
-                    await stream.WriteAsync(header, requestTimeout.Token); await stream.WriteAsync(body, requestTimeout.Token);
-                } catch (Exception ex) when (!token.IsCancellationRequested && ex is IOException or OperationCanceledException or ArgumentException) { continue; }
-                if (providerError != null) throw new IOException("授权未完成或已被拒绝，请重新授权。");
-                if (string.IsNullOrEmpty(code)) continue;
-                using var response = await http.PostAsync("https://auth.openai.com/oauth/token", new FormUrlEncodedContent(new Dictionary<string, string> {
-                    ["grant_type"] = "authorization_code", ["client_id"] = fields["client_id"], ["code"] = code,
-                    ["redirect_uri"] = redirect, ["code_verifier"] = verifier
-                }), token);
-                if (!response.IsSuccessStatusCode) throw new IOException($"授权凭据交换失败（HTTP {(int)response.StatusCode}），请重新授权。");
-                using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync(token));
-                using var export = JsonDocument.Parse(JsonSerializer.Serialize(new { tokens = json.RootElement, last_refresh = DateTimeOffset.UtcNow.ToString("O") }));
-                var credential = LoginCredential.FromExport(export.RootElement);
-                token.ThrowIfCancellationRequested();
-                return credential;
-            }
+            var code = await WaitForCodeAsync(listener, state, token, accentPreference);
+            using var response = await http.PostAsync("https://auth.openai.com/oauth/token", new FormUrlEncodedContent(new Dictionary<string, string> {
+                ["grant_type"] = "authorization_code", ["client_id"] = fields["client_id"], ["code"] = code,
+                ["redirect_uri"] = redirect, ["code_verifier"] = verifier
+            }), token);
+            if (!response.IsSuccessStatusCode) throw new IOException($"授权凭据交换失败（HTTP {(int)response.StatusCode}），请重新授权。");
+            using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync(token));
+            using var export = JsonDocument.Parse(JsonSerializer.Serialize(new { tokens = json.RootElement, last_refresh = DateTimeOffset.UtcNow.ToString("O") }));
+            var credential = LoginCredential.FromExport(export.RootElement);
+            token.ThrowIfCancellationRequested();
+            return credential;
         } catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
         catch (OperationCanceledException) { throw new IOException("授权等待超时，请重新授权。"); }
         catch (HttpRequestException) { throw new IOException("授权网络连接失败，请检查网络或代理后重试。"); }
@@ -126,7 +101,38 @@ internal sealed class BrowserAuthorization(HttpMessageHandler? handler = null, i
             </html>
             """;
     }
-    private static TcpListener Listen(int port)
+    internal static async Task<string> WaitForCodeAsync(TcpListener listener, string state, CancellationToken token,
+        Func<string>? accentPreference = null, string callbackPath = "/auth/callback")
+    {
+        while (true) {
+            using var connection = await listener.AcceptTcpClientAsync(token);
+            using var stream = connection.GetStream();
+            using var requestTimeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+            requestTimeout.CancelAfter(TimeSpan.FromSeconds(5));
+            string? code = null; string? providerError = null;
+            try {
+                var bytes = new List<byte>(); var buffer = new byte[1];
+                while (bytes.Count < 8192) {
+                    if (await stream.ReadAsync(buffer, requestTimeout.Token) == 0) break;
+                    bytes.Add(buffer[0]);
+                    if (bytes.Count >= 4 && bytes.TakeLast(4).SequenceEqual(new byte[] {13, 10, 13, 10})) break;
+                }
+                var first = Encoding.ASCII.GetString(bytes.ToArray()).Split("\r\n")[0].Split(' ');
+                if (first.Length == 3 && first[0] == "GET" && first[1].StartsWith(callbackPath + "?", StringComparison.Ordinal) && Uri.TryCreate("http://localhost" + first[1], UriKind.Absolute, out var uri) && uri.AbsolutePath == callbackPath) {
+                    var query = Query(uri.Query);
+                    if (query.GetValueOrDefault("state") == state) { code = query.GetValueOrDefault("code"); providerError = query.GetValueOrDefault("error"); }
+                }
+                var valid = !string.IsNullOrEmpty(code) || providerError != null;
+                var body = Encoding.UTF8.GetBytes(CallbackPage(valid, providerError != null, accentPreference?.Invoke()));
+                var header = Encoding.ASCII.GetBytes($"HTTP/1.1 {(valid ? "200 OK" : "400 Bad Request")}\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'\r\nConnection: close\r\nContent-Length: {body.Length}\r\n\r\n");
+                await stream.WriteAsync(header, requestTimeout.Token); await stream.WriteAsync(body, requestTimeout.Token);
+            } catch (Exception ex) when (!token.IsCancellationRequested && ex is IOException or OperationCanceledException or ArgumentException) { continue; }
+            if (providerError != null) throw new IOException("授权未完成或已被拒绝，请重新授权。");
+            if (!string.IsNullOrEmpty(code)) return code;
+        }
+    }
+
+    internal static TcpListener Listen(int port)
     {
         foreach (var candidate in port == 1455 ? new[] { 1455, 1457 } : new[] { port }) {
             var listener = new TcpListener(IPAddress.Loopback, candidate);

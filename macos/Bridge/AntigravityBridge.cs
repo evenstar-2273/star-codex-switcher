@@ -11,9 +11,13 @@ internal sealed class AntigravityBridge
     private readonly HashSet<Task<AgResult>> pending = new();
     private CancellationTokenSource? cancellableOperation;
 
-    internal AntigravityBridge(string data)
+    internal AntigravityBridge(string data, Action<string> progress)
     {
-        var manager = new Lazy<AntigravityManager>(() => new(data));
+        var manager = new Lazy<AntigravityManager>(() => {
+            var instance = new AntigravityManager(data);
+            instance.ProgressChanged += progress;
+            return instance;
+        });
         execute = (action, ids, text, ct) => manager.Value.ExecuteAsync(action, ids, text, ct);
     }
 

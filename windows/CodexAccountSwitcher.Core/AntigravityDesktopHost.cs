@@ -39,8 +39,9 @@ internal sealed class AntigravityDesktopHost : IAgDesktopHost
 
 #if MACOS
     public bool FileLoginOnly => false;
+    public byte[]? ReadLocal(string directory) => AntigravityDesktopKeychain.Read();
 
-    public void Prepare(string directory, int payloadSize)
+    public void Prepare(string directory, byte[] payload, string email)
     {
         var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         string[] roots = ["/Applications", Path.Combine(home, "Applications")];
@@ -122,7 +123,10 @@ internal sealed class AntigravityDesktopHost : IAgDesktopHost
     public void Publish(byte[] payload) => AntigravityDesktopKeychain.Write(payload);
 #else
     private string geminiDirectory = "";
-    public bool FileLoginOnly { get; private set; }
+    private string loginEmail = "";
+    private bool unifiedLogin;
+    public bool FileLoginOnly => false;
+    public byte[]? ReadLocal(string directory) => AntigravityWindowsCredential.ReadDesktop(directory);
 
     private static IEnumerable<string> Candidates()
     {
@@ -136,7 +140,7 @@ internal sealed class AntigravityDesktopHost : IAgDesktopHost
         }
     }
 
-    public void Prepare(string directory, int payloadSize)
+    public void Prepare(string directory, byte[] payload, string email)
     {
         var installed = Candidates().Where(File.Exists).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         if (installed.Length == 0) throw new AgException(NotFound);
@@ -144,47 +148,9 @@ internal sealed class AntigravityDesktopHost : IAgDesktopHost
         if (running.Length > 1) throw new AgException("有多个 Antigravity 桌面版正在运行，请先退出后重试。");
         installation = running.FirstOrDefault() ?? installed[0];
         if (FileVersionInfo.GetVersionInfo(installation).ProductMajorPart == 1) throw new AgException(NotFound);
-        // A unified sign-in also belongs to other Google clients. Never overwrite
-        // it. For this launch use the desktop's supported file-based login only.
         geminiDirectory = directory;
-        FileLoginOnly = RequiresFileLogin(directory, payloadSize);
-        if (FileLoginOnly) {
-            var server = Path.Combine(Path.GetDirectoryName(installation)!, "resources", "bin", "language_server.exe");
-            if (File.Exists(server)) {
-                using var file = File.OpenRead(server);
-                if (SupportsFileStorage(file)) return;
-            }
-            throw new AgException("此版本不支持独立登录，请升级 Antigravity 桌面版后重试。");
-        }
-    }
-
-    internal static bool RequiresFileLogin(string directory, int payloadSize)
-    {
-        var marker = Path.Combine(directory, "antigravity-unified-session");
-        SecureFiles.RejectLinks(marker);
-        try {
-            // Distinguish a missing marker from an inaccessible or invalid one.
-            var attributes = File.GetAttributes(marker);
-            if ((attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
-                throw new AgException("Antigravity 统一登录标识异常，未更改现有登录。");
-            return true;
-        } catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException) {
-            return payloadSize > 5 * 512; // CRED_MAX_CREDENTIAL_BLOB_SIZE
-        }
-    }
-
-    internal static bool SupportsFileStorage(Stream server)
-    {
-        var marker = System.Text.Encoding.ASCII.GetBytes(FileStorage);
-        var buffer = new byte[65536];
-        int kept = 0, read;
-        while ((read = server.Read(buffer.AsSpan(kept))) > 0) {
-            var block = buffer.AsSpan(0, kept + read);
-            if (block.IndexOf(marker) >= 0) return true;
-            kept = Math.Min(block.Length, marker.Length - 1);
-            block[^kept..].CopyTo(buffer);
-        }
-        return false;
+        loginEmail = email;
+        unifiedLogin = AntigravityWindowsCredential.Preflight(directory, payload, email);
     }
 
     private delegate bool WindowVisitor(nint window, nint data);
@@ -265,43 +231,7 @@ internal sealed class AntigravityDesktopHost : IAgDesktopHost
         throw new IOException();
     }
 
-    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-    private struct Credential
-    {
-        public uint Flags, Type;
-        public string Target;
-        public IntPtr Comment;
-        public System.Runtime.InteropServices.ComTypes.FILETIME LastWritten;
-        public uint BlobSize;
-        public IntPtr Blob;
-        public uint Persist, AttributeCount;
-        public IntPtr Attributes, Alias;
-        public string User;
-    }
-
-    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true, ExactSpelling = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool CredWriteW(ref Credential credential, uint flags);
-
-    public void Publish(byte[] payload)
-    {
-        // The desktop can migrate to unified storage while it closes. If it
-        // did, revert our file and require a fresh capability check next time.
-        if (FileLoginOnly != RequiresFileLogin(geminiDirectory, payload.Length))
-            throw new AgException("Antigravity 登录方式已发生变化，请重新切换。");
-        if (FileLoginOnly) return;
-        var pinned = GCHandle.Alloc(payload, GCHandleType.Pinned);
-        try {
-            var entry = new Credential {
-                Type = 1, Target = "gemini:antigravity", User = "antigravity", Persist = 2,
-                BlobSize = (uint)payload.Length, Blob = pinned.AddrOfPinnedObject()
-            };
-            if (!CredWriteW(ref entry, 0)) {
-                var code = Marshal.GetLastPInvokeError();
-                throw new AgException(code == 8 ? "Windows 凭据管理器空间不足，未能切换账号。"
-                    : $"Windows 无法保存 Antigravity 登录信息（错误 {code}）。");
-            }
-        } finally { pinned.Free(); }
-    }
+    public void Publish(byte[] payload) =>
+        AntigravityWindowsCredential.Publish(geminiDirectory, payload, loginEmail, unifiedLogin);
 #endif
 }

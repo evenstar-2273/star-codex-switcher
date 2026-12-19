@@ -1,5 +1,11 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <Import Project="../../windows/Directory.Build.props" />
+  <ItemGroup>
+    <EmbeddedResource Include="../../.secrets/antigravity-oauth.json" LogicalName="StarCodexSwitcher.AntigravityOAuth.json" />
+  </ItemGroup>
+  <Target Name="RequireAntigravityOAuthConfiguration" BeforeTargets="PrepareForBuild">
+    <Error Condition="!Exists('$(MSBuildProjectDirectory)/../../.secrets/antigravity-oauth.json')" Text="缺少 Antigravity OAuth 构建配置。请设置 STAR_ANTIGRAVITY_OAUTH_CLIENT_ID 和 STAR_ANTIGRAVITY_OAUTH_CLIENT_SECRET，并运行 python scripts/prepare-antigravity-oauth.py。发行包用户无需配置。" />
+  </Target>
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <TargetFramework>net10.0</TargetFramework>
