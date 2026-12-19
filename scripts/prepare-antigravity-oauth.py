@@ -44,6 +44,9 @@ def prepare() -> None:
 
 
 if __name__ == "__main__":
+    # Hosted Windows runners may default to cp1252 even when the file is UTF-8.
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
     try:
         prepare()
     except (OSError, ValueError):
