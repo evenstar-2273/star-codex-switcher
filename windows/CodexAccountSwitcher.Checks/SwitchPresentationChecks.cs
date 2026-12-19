@@ -25,12 +25,13 @@ internal static class SwitchPresentationChecks
         var runtime = new Runtime(AccountSnapshot.Empty with { ActiveAccountID = ids[0], Settings = new(QuotaRefreshIntervalMinutes: 0),
             Accounts = ids.Select(id => new AccountRow(new(id, "Fixture", "fixture@example.test"), "F", null, null)).ToArray() }, fail);
         var readGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var holdReads = false; var reads = 0;
+        var holdReads = false; var reads = 0; var replacedIdentityReads = 0;
         var credits = new Credits(now.AddDays(2));
         var subscription = new Subscription(now.AddDays(20));
         var client = new GuardedAccountClient(Path.Combine(root, "data"), Path.Combine(root, "active"), () => runtime,
-            credits, async (_, ct) => {
+            credits, async (credential, ct) => {
                 Interlocked.Increment(ref reads);
+                if (credential.AccountID == "replacement-identity") Interlocked.Increment(ref replacedIdentityReads);
                 if (holdReads) await readGate.Task.WaitAsync(ct);
                 return new Usage(62, now.AddDays(4), 83, now.AddHours(2), PlanType: "prolite");
             }, new Validator(), subscription);
@@ -56,15 +57,23 @@ internal static class SwitchPresentationChecks
             Check(client.State.Accounts.All(row => row.PlanType == "prolite" && row.SubscriptionStatus == "verified"), "Fresh results must retain populated metadata.");
             // Replaced credentials must still reject old data instead of making the new display cache authoritative.
             var other = client.State.Accounts[1];
-            File.WriteAllBytes(Saved(ids[0]), GuardedChecks.Credential("replacement-identity").Bytes);
+            // Install both network gates before publishing new bytes: a notification
+            // already queued by the completed batch may observe the file immediately.
+            // If the gates were installed afterward, that legitimate fresh read could
+            // finish before the assertion and look like a cache invalidation failure.
             holdReads = true;
             readGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
             subscription.Gate = readGate.Task;
+            File.WriteAllBytes(Saved(ids[0]), GuardedChecks.Credential("replacement-identity").Bytes);
+            runtime.Publish(); // Deterministically deliver the queued notification before the explicit snapshot event.
             runtime.Publish();
+            await Until(() => Volatile.Read(ref replacedIdentityReads) == 1);
             Check(client.State.Accounts[0].PlanType == null, "A replaced credential identity invalidates its cached plan.");
             Check(client.State.Accounts[1] == other, "A changed credential must not invalidate the unrelated account.");
             readGate.SetResult();
             await client.CommandAsync("dismissError");
+            Check(client.State.Accounts[0].PlanType == "prolite" && client.State.Accounts[0].SubscriptionStatus == "verified",
+                "The replacement identity may populate its own cache after its held requests complete.");
         } finally {
             runtime.Done.TrySetResult(); readGate.TrySetResult();
             await client.DisposeAsync();
