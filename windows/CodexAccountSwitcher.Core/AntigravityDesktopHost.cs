@@ -13,7 +13,7 @@ internal sealed class AntigravityDesktopHost : IAgDesktopHost
     private const string CloseFailed = "Antigravity 未正常退出，请保存工作并手动退出后重试。";
     private const string FileStorage = "AGY_CLI_FORCE_FILE_TOKEN_STORAGE";
 
-    internal static ProcessStartInfo LaunchInfo(string path, string home, bool fileLoginOnly)
+    internal static ProcessStartInfo LaunchInfo(string path, string home, bool fileLoginOnly, Uri? proxy = null)
     {
 #if MACOS
         var start = new ProcessStartInfo("/usr/bin/open") {
@@ -34,6 +34,9 @@ internal sealed class AntigravityDesktopHost : IAgDesktopHost
         foreach (var key in new[] { "JETSKI_OAUTH_TOKEN", "ANTIGRAVITY_GEMINI_DIR", "ANTIGRAVITY_APP_DATA_DIR",
             "ANTIGRAVITY_USER_DATA_DIR", "GEMINI_HOME", FileStorage }) start.Environment.Remove(key);
         if (fileLoginOnly) start.Environment[FileStorage] = "1";
+#if !MACOS
+        AntigravityDesktopProxy.Apply(start, proxy);
+#endif
         return start;
     }
 
@@ -221,7 +224,8 @@ internal sealed class AntigravityDesktopHost : IAgDesktopHost
 
     public async Task OpenAsync(CancellationToken cancellationToken)
     {
-        var start = LaunchInfo(installation, Path.GetDirectoryName(geminiDirectory)!, FileLoginOnly);
+        var start = LaunchInfo(installation, Path.GetDirectoryName(geminiDirectory)!, FileLoginOnly,
+            AntigravityDesktopProxy.WindowsSystemProxy());
         using var desktop = Process.Start(start) ?? throw new IOException();
         var timer = Stopwatch.StartNew();
         do {

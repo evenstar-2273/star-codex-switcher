@@ -13,6 +13,12 @@ public sealed partial class AntigravityNetwork : IAgNetwork
     private const string Daily = "https://daily-cloudcode-pa.googleapis.com/v1internal:";
     private const string Production = "https://cloudcode-pa.googleapis.com/v1internal:";
     private const string UserInfo = "https://www.googleapis.com/oauth2/v2/userinfo";
+    private static string CloudCodeIdeVersion => NativeVersions.Ide;
+    private const string CloudCodeBuild = "1003475615";
+    private static string GoogleApiClientVersion => NativeVersions.GoogleClient;
+    private const string GoogleApiNodeVersion = "22.21.1";
+    private static string NativeOs => OperatingSystem.IsMacOS() ? "darwin" : "windows";
+    private static string NativeArch => RuntimeInformation.ProcessArchitecture == Architecture.Arm64 ? "arm64" : "amd64";
     private static readonly Lazy<HttpClient> Shared = new(() => new HttpClient(WindowsHttp.Handler()) {
         Timeout = TimeSpan.FromSeconds(20), MaxResponseContentBufferSize = 4 * 1024 * 1024
     });
@@ -114,6 +120,8 @@ public sealed partial class AntigravityNetwork : IAgNetwork
     private async Task<AgRefresh> RefreshOnceAsync(AgCredential credential, CancellationToken ct)
     {
         AgQuota[] quotas = [];
+        AgQuota[]? modelQuotas = null;
+        var summaryStale = false;
         AgException? cliError = null;
         if (cliPath() is { } cli) {
             try {
@@ -144,22 +152,39 @@ public sealed partial class AntigravityNetwork : IAgNetwork
                 if (project != null && UsesGcpTerms(meta)) endpoint = Production;
                 plan = Plan(meta);
                 credential = credential with { ProjectId = project };
-            } catch (AgException ex) when (Retryable(ex)) {
-                // Account eligibility and quota can fail independently. Keep the previous plan.
+            } catch (AgException ex) when (Retryable(ex) || ex.Message == SubscriptionRequired) {
+                // Subscription metadata and model quota are separate requests.
+                // A license requirement here does not establish that a Free
+                // account has no model quota. Explicit verification, ToS and
+                // authentication failures remain actionable.
             }
             if (quotas.Length == 0) {
                 var payload = new Dictionary<string, string>();
                 if (project != null) payload["project"] = project;
+                AgException? modelError = null;
+                var modelsSucceeded = false;
+                try {
+                    modelQuotas = ReadModels(await RequestAsync(credential.AccessToken, endpoint + "fetchAvailableModels", payload, ct));
+                    modelsSucceeded = true;
+                } catch (AgException ex) when (Retryable(ex)) { modelError = ex; }
                 AgException? summaryError = null;
                 try {
                     quotas = ReadBuckets(await RequestAsync(credential.AccessToken, endpoint + "retrieveUserQuotaSummary", payload, ct));
+                } catch (AgException ex) when (modelsSucceeded && (Retryable(ex) || ex.Message == SubscriptionRequired)) {
+                    // Cockpit treats summary-only SUBSCRIPTION_REQUIRED as a
+                    // window availability limitation after model quota succeeds.
+                    // Temporary summary failures also leave window availability
+                    // unknown. Never turn per-model quota into a 5h/weekly bucket.
+                    // Never suppress a validation URL, ToS or revoked login.
+                    summaryStale = true;
                 } catch (AgException ex) when (Retryable(ex)) { summaryError = ex; }
-                if (quotas.Length == 0) {
-                    quotas = ReadModels(await RequestAsync(credential.AccessToken, endpoint + "fetchAvailableModels", payload, ct));
-                    if (quotas.Length == 0) throw summaryError ?? cliError ?? new AgException("Antigravity 暂未返回可识别的额度，请稍后刷新。");
-                }
+                // A successful model response may have no quota for this
+                // account. Empty is a valid result when summary is also empty
+                // or has only the non-authoritative subscription limitation.
+                if (quotas.Length == 0 && !modelsSucceeded)
+                    throw summaryError ?? modelError ?? cliError ?? new AgException("Antigravity 暂未返回可识别的额度，请稍后刷新。");
             }
-            return new AgRefresh(credential, plan, quotas);
+            return new AgRefresh(credential, plan, quotas, modelQuotas, summaryStale);
         } catch (OperationCanceledException) when (ct.IsCancellationRequested) {
             throw new AgCancellationException(credential, ct);
         } catch (AgException ex) {
@@ -256,7 +281,13 @@ public sealed partial class AntigravityNetwork : IAgNetwork
             throw new AgException(AccessExpired, true);
         using var request = new HttpRequestMessage(payload == null ? HttpMethod.Get : HttpMethod.Post, url);
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
-        request.Headers.UserAgent.ParseAdd("Star-Codex-Switcher/" + typeof(AntigravityNetwork).Assembly.GetName().Version);
+        if (url.EndsWith("loadCodeAssist", StringComparison.Ordinal)) {
+            request.Headers.UserAgent.ParseAdd($"antigravity/{CloudCodeIdeVersion} {NativeOs}/{NativeArch} google-api-nodejs-client/{GoogleApiClientVersion}");
+            request.Headers.Add("x-goog-api-client", "gl-node/" + GoogleApiNodeVersion);
+            request.Headers.Accept.ParseAdd("*/*");
+        } else if (url.EndsWith("fetchAvailableModels", StringComparison.Ordinal) || url.EndsWith("retrieveUserQuotaSummary", StringComparison.Ordinal)) {
+            request.Headers.UserAgent.ParseAdd($"antigravity/{CloudCodeIdeVersion} (aidev_client; os_type={NativeOs}; arch={NativeArch}; cl={CloudCodeBuild})");
+        } else request.Headers.UserAgent.ParseAdd("Star-Codex-Switcher/" + typeof(AntigravityNetwork).Assembly.GetName().Version);
         if (payload != null) request.Content = JsonContent.Create(payload);
         try {
             using var response = await http.SendAsync(request, ct);
@@ -279,10 +310,12 @@ public sealed partial class AntigravityNetwork : IAgNetwork
 
     private static object Metadata(string? project)
     {
-        var arm = RuntimeInformation.OSArchitecture == Architecture.Arm64;
         var metadata = new Dictionary<string, string> {
             ["ideName"] = "antigravity", ["ideType"] = "ANTIGRAVITY", ["pluginType"] = "GEMINI",
-            ["platform"] = OperatingSystem.IsMacOS() ? arm ? "DARWIN_ARM64" : "DARWIN_AMD64" : "WINDOWS_AMD64"
+            ["ideVersion"] = CloudCodeIdeVersion,
+            ["pluginVersion"] = typeof(AntigravityNetwork).Assembly.GetName().Version?.ToString(3) ?? "unknown",
+            ["updateChannel"] = "stable",
+            ["platform"] = OperatingSystem.IsMacOS() ? NativeArch == "arm64" ? "DARWIN_ARM64" : "DARWIN_AMD64" : "WINDOWS_AMD64"
         };
         var body = new Dictionary<string, object> { ["metadata"] = metadata, ["mode"] = "FULL_ELIGIBILITY_CHECK" };
         if (project != null) { metadata["duetProject"] = project; body["cloudaicompanionProject"] = project; }

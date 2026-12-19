@@ -41,8 +41,23 @@ internal static class AntigravityExchange
             ? tag.Trim() : throw Invalid()).Where(t => t.Length != 0).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
     }
 
+    // Only the local editor can set this field. It is not a Google credential and
+    // is deliberately absent from both the import schema and the export projection.
+    private static string? EditedPassword(AgAccount account, JsonObject changes)
+    {
+        if (!changes.ContainsKey("sealedNotePassword")) return account.SealedNotePassword;
+        if (changes["sealedNotePassword"] == null || !changes.ContainsKey("note")) throw Invalid();
+        var value = Field(changes, "sealedNotePassword", 16384);
+        if (value.Length == 0) return null;
+        if (value.Length < 45 || !(value.StartsWith("win1:", StringComparison.Ordinal) ||
+            value.StartsWith("mac1:", StringComparison.Ordinal)) ||
+            !System.Buffers.Text.Base64.IsValid(value.AsSpan(5))) throw Invalid();
+        return value;
+    }
+
     internal static AgAccount Edit(AgAccount account, JsonObject changes) => account with {
         Note = changes.ContainsKey("note") ? Field(changes, "note", 1000) : account.Note,
+        SealedNotePassword = EditedPassword(account, changes),
         Group = changes.ContainsKey("group") ? Field(changes, "group", 64) : account.Group,
         Tags = changes.ContainsKey("tags") ? Tags(changes) : account.Tags
     };

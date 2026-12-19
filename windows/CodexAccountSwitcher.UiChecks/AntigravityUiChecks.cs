@@ -94,24 +94,26 @@ internal static partial class Program
             } finally { fake.Hold = null; gate.TrySetResult(); }
             Pump(() => !window.IsBusy);
         }
-        void AddDialog(Action<Window> inspect)
+        void InspectDialog(string trigger, Action<Window> inspect)
         {
             Exception? error = null;
             window.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() => {
                 var dialog = window.OwnedWindows.Cast<Window>().Single();
-                try {
-                    var choices = All<Button>(dialog).ToArray();
-                    var auth = choices.Single(b => Name(b) == "浏览器授权");
-                    Assert(auth.IsEnabled && auth.IsDefault, "浏览器授权为默认主操作");
-                    Assert(choices.Any(b => Name(b) == "获取本地账号" && b.IsEnabled), "获取本地账号");
-                    NoSetup(dialog); NoSetup(window);
-                    inspect(dialog);
-                } catch (Exception ex) { error = ex; }
+                try { inspect(dialog); }
+                catch (Exception ex) { error = ex; }
                 finally { if (dialog.IsVisible) dialog.Close(); }
             }));
-            Press("添加账号");
+            Press(trigger);
             if (error != null) throw error;
         }
+        void AddDialog(Action<Window> inspect) => InspectDialog("添加账号", dialog => {
+            var choices = All<Button>(dialog).ToArray();
+            var auth = choices.Single(b => Name(b) == "浏览器授权");
+            Assert(auth.IsEnabled && auth.IsDefault, "浏览器授权为默认主操作");
+            Assert(choices.Any(b => Name(b) == "获取本地账号" && b.IsEnabled), "获取本地账号");
+            NoSetup(dialog); NoSetup(window);
+            inspect(dialog);
+        });
         void Import(string text) => AddDialog(dialog => {
             var input = All<TextBox>(dialog).Single(t => Name(t) == "Antigravity 账号数据");
             var import = All<Button>(dialog).Single(b => Name(b) == "导入账号");
@@ -138,6 +140,43 @@ internal static partial class Program
             Render(window, Path.Combine(output, "dark.png"));
             Press("工作  1");
             Assert(!Has("需网页验证") && Has("Gemini"), "按分组筛选");
+            void NoNoteOnCard() {
+                Assert(!All<TextBlock>(window).Any(t => t.Text.Contains("设计项目") || t.ToolTip?.ToString()?.Contains("设计项目") == true),
+                    "备注正文不应出现在卡片或工具提示中");
+                Assert(Get("账号备注").IsEnabled, "已有备注仍可打开弹窗");
+            }
+            NoNoteOnCard();
+            const string secret = " sample-only-9275 ";
+            InspectDialog("账号备注", dialog => {
+                var note = All<TextBox>(dialog).Single(t => Name(t) == "账号备注");
+                var password = All<PasswordBox>(dialog).Single();
+                Assert(note.Text == "设计项目" && note.AcceptsReturn && password.Password.Length == 0 &&
+                    All<TextBlock>(dialog).Any(t => t.Text == "studio@example.test"), "备注弹窗仅显示对应账号、手填密码与备注");
+                password.Password = secret;
+                note.Text = "设计项目\r\n测试环境";
+                Render(dialog, Path.Combine(output, "note.png"));
+                All<Button>(dialog).Single(b => Name(b) == "保存").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            });
+            Pump(() => !window.IsBusy);
+            NoNoteOnCard();
+            var studio = manager.ExecuteAsync("list").GetAwaiter().GetResult().Accounts.Single(a => a.Current);
+            var raw = File.ReadAllText(Path.Combine(root, "antigravity", "accounts.json"));
+            var json = manager.ExecuteAsync("export", [studio.Id]).GetAwaiter().GetResult().Content!;
+            Assert(studio.SealedNotePassword?.StartsWith("win1:") == true && !raw.Contains(secret.Trim()) &&
+                !json.Contains(secret.Trim()) && !json.Contains("win1:"), "密码只保存本机密文，不随账号导出");
+            foreach (var command in new[] { "取消", "保存" }) {
+                InspectDialog("账号备注", dialog => {
+                    var password = All<PasswordBox>(dialog).Single();
+                    Assert(password.Password == secret && password.IsVisible &&
+                        All<TextBox>(dialog).Single(t => Name(t) == "账号备注").Text.Contains("测试环境"), "密码解密及多行备注回读");
+                    password.Clear();
+                    All<Button>(dialog).Single(b => Name(b) == command).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                });
+                Pump(() => !window.IsBusy);
+            }
+            Assert(manager.ExecuteAsync("list").GetAwaiter().GetResult().Accounts.Single(a => a.Current).SealedNotePassword == null,
+                "保存空密码可清除原密文");
+            Press("列表"); NoNoteOnCard(); Press("紧凑"); NoNoteOnCard(); Press("卡片");
             Press("全部  2");
             Press("回收站 0"); Assert(Has("回收站为空"), "打开回收站");
             Press("返回总览");
@@ -216,6 +255,8 @@ internal static partial class Program
             AddDialog(dialog => {
                 Render(dialog, Path.Combine(output, "configured.png"));
             });
+            AntigravityConfirmations(app, window, native, manager, output, Pump);
+            AntigravityQuotaUi(window, native, output);
             Console.WriteLine("Antigravity 账号总览、直接授权、取消、进度、导入及重新授权离线界面检查通过。");
         } finally {
             Environment.SetEnvironmentVariable("STAR_ANTIGRAVITY_CLI", originalCli);

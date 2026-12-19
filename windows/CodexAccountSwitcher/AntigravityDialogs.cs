@@ -64,11 +64,14 @@ public sealed partial class MainWindow
 
     private void AgInstallCli(Window? dialog = null)
     {
-        if (MessageBox.Show(dialog ?? this, "将从 Google 下载官方 agy，并按官方清单校验 SHA-512。仅安装到本工具的私有目录，不修改系统 PATH。继续安装吗？",
-            "安装 Antigravity CLI", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
+        if (!AgConfirm("安装 Antigravity CLI", "将从 Google 下载官方 agy，并按官方清单校验 SHA-512。仅安装到本工具的私有目录，不修改系统 PATH。继续安装吗？",
+            "继续安装", "\uE896", owner: dialog)) return;
         dialog?.Close();
         _ = AgRun("installCli");
     }
+
+    private bool AgConfirm(string title, string message, string action, string glyph, bool destructive = false, Window? owner = null) =>
+        new AgConfirmationWindow(owner ?? this, title, message, action, glyph, destructive).ShowDialog() == true;
 
     private void AgConfigure()
     {
@@ -155,29 +158,25 @@ public sealed partial class MainWindow
     private void AgEdit(Guid[] ids, string key)
     {
         var a = ids.Length == 1 ? agAccounts.FirstOrDefault(item => item.Id == ids[0]) : null;
-        var caption = key switch { "group" => "账号分组", "tags" => "编辑标签", _ => "编辑备注" };
+        var caption = key == "group" ? "账号分组" : "编辑标签";
         var window = AgDialog(caption, out var panel);
         AgHint(panel, (a == null ? $"批量修改 {ids.Length} 个账号，保存将替换原内容。" : AgEmail(a)) + "\n" +
-            (key == "tags" ? "用逗号分隔标签，留空可清除。" : key == "group" ? "输入已有或新的分组名称，留空可移出分组。" : "仅保存在本机。"));
-        string value = a == null ? "" : key switch { "group" => a.Group, "tags" => string.Join(", ", a.Tags), _ => a.Note };
-        var input = AgInput(caption, value, key == "note" ? 112 : 44, key == "group" ? 64 : key == "note" ? 1000 : 3200);
+            (key == "tags" ? "用逗号分隔标签，留空可清除。" : "输入已有或新的分组名称，留空可移出分组。"));
+        string value = a == null ? "" : key == "group" ? a.Group : string.Join(", ", a.Tags);
+        var input = AgInput(caption, value, 44, key == "group" ? 64 : 3200);
         panel.Children.Add(input);
-        if (key != "note") {
-            var values = agAccounts.Where(x => x.DeletedAt == 0).SelectMany(x => key == "group" ? new[] { x.Group } : x.Tags)
-                .Where(x => x.Length > 0).Distinct().Order().ToArray();
-            if (values.Length > 0) panel.Children.Add(AgPicker(key == "tags" ? "已有标签" : "已有分组",
-                [key == "tags" ? "添加已有标签" : "选择已有分组", ..values], 0, i => {
-                    if (i > 0) input.Text = key == "group" || input.Text.Length == 0 ? values[i - 1] : input.Text + ", " + values[i - 1];
-                }, 260));
-        }
+        var values = agAccounts.Where(x => x.DeletedAt == 0).SelectMany(x => key == "group" ? new[] { x.Group } : x.Tags)
+            .Where(x => x.Length > 0).Distinct().Order().ToArray();
+        if (values.Length > 0) panel.Children.Add(AgPicker(key == "tags" ? "已有标签" : "已有分组",
+            [key == "tags" ? "添加已有标签" : "选择已有分组", ..values], 0, i => {
+                if (i > 0) input.Text = key == "group" || input.Text.Length == 0 ? values[i - 1] : input.Text + ", " + values[i - 1];
+            }, 260));
         var controls = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right };
         controls.Children.Add(AgButton("取消", "", window.Close));
         controls.Children.Add(AgButton("保存", "\uE74E", () => {
-            var edit = key switch {
-                "tags" => JsonSerializer.Serialize(new { tags = input.Text.Split([',', '，'], StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries) }),
-                "group" => JsonSerializer.Serialize(new { group = input.Text }),
-                _ => JsonSerializer.Serialize(new { note = input.Text })
-            };
+            var edit = key == "tags"
+                ? JsonSerializer.Serialize(new { tags = input.Text.Split([',', '，'], StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries) })
+                : JsonSerializer.Serialize(new { group = input.Text });
             window.Close(); _ = AgRun("edit", ids, edit);
         }, primary: true));
         panel.Children.Add(controls); window.Loaded += (_, _) => input.Focus(); window.ShowDialog();
@@ -187,36 +186,41 @@ public sealed partial class MainWindow
     {
         var window = AgDialog("账号详情", out var panel);
         AgHint(panel, $"{AgEmail(a)}   {a.Plan}\n上次刷新  {AgDate(a.UpdatedAt)}     上次切换  {AgDate(a.LastUsed)}");
-        if (!agPrivate) AgHint(panel, $"分组  {a.Group}\n标签  {string.Join("、", a.Tags)}\n备注  {a.Note}");
+        if (!agPrivate) AgHint(panel, $"分组  {a.Group}\n标签  {string.Join("、", a.Tags)}");
         if (a.Error != "") AgHint(panel, a.Error, true);
-        foreach (var model in a.Quotas.GroupBy(q => q.Model)) {
+        var windows = AgQuotaPresentation.Windows(a);
+        if (windows.Length > 0 && a.QuotaSummaryStale) AgHint(panel, "刷新失败，以下为上次成功数据");
+        foreach (var model in windows.GroupBy(q => q.Model)) {
             panel.Children.Add(Rule()); panel.Children.Add(AgModel(model));
             foreach (var q in model.Where(q => q.ResetAt > 0)) AgHint(panel, $"{q.Window}  预计恢复  {AgDate(q.ResetAt)}");
         }
-        panel.Children.Add(AgButton("编辑备注", "\uE70F", () => { window.Close(); AgEdit([a.Id], "note"); }));
+        if (windows.Length == 0) AgHint(panel, "暂无配额数据");
+        var models = AgQuotaPresentation.Models(a);
+        if (models.Length > 0) panel.Children.Add(AgModelDetails(models));
+        panel.Children.Add(AgButton("账号备注", "\uE70F", () => { window.Close(); AgNoteDialog(a); }));
         window.ShowDialog();
     }
 
     private void AgSwitch(AgAccount a)
     {
-        if (MessageBox.Show(this, $"将退出并重新打开 Antigravity 桌面版，使用 {AgEmail(a)} 登录。请先保存工作。\n\n继续操作吗？",
-            a.Current ? "重启 Antigravity" : "切换账号", MessageBoxButton.YesNo, MessageBoxImage.Question,
-            MessageBoxResult.No) == MessageBoxResult.Yes) _ = AgRun("switch", [a.Id]);
+        var action = a.Current ? "重启 Antigravity" : "切换账号";
+        if (AgConfirm(action, $"将退出并重新打开 Antigravity 桌面版，使用 {AgEmail(a)} 登录。请先保存工作。\n\n继续操作吗？",
+            action, a.Current ? "\uE777" : "\uE8AB")) _ = AgRun("switch", [a.Id]);
     }
 
     private void AgRemove(Guid[] ids)
     {
         var message = agTrash ? $"彻底删除这 {ids.Length} 个账号的本地登录信息和备注？删除后无法还原。"
             : $"将这 {ids.Length} 个账号移入回收站？可随时还原，当前桌面登录不受影响。";
-        if (MessageBox.Show(this, message, agTrash ? "彻底删除" : "移入回收站", MessageBoxButton.YesNo,
-            MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes) _ = AgRun(agTrash ? "purge" : "delete", ids);
+        var action = agTrash ? "彻底删除" : "移入回收站";
+        if (AgConfirm(action, message, action, "\uE74D", destructive: agTrash)) _ = AgRun(agTrash ? "purge" : "delete", ids);
     }
 
     private void AgConfirmExport(Guid[] ids)
     {
         if (ids.Length == 0) { AgStatus("没有可导出的账号。", true); AgRender(); return; }
-        if (MessageBox.Show(this, $"导出 {ids.Length} 个账号的 JSON？文件包含可用于登录的刷新令牌，请妥善保管。", "导出 Antigravity 账号",
-            MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes) _ = AgRun("export", ids);
+        if (AgConfirm("导出 Antigravity 账号", $"导出 {ids.Length} 个账号的 JSON？文件包含可用于登录的刷新令牌，请妥善保管。",
+            "导出 JSON", "\uE898")) _ = AgRun("export", ids);
     }
 
     private void AgExport(string json)

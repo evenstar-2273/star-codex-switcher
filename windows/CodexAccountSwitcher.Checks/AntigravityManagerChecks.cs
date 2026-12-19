@@ -145,11 +145,17 @@ internal static class AntigravityManagerChecks
             """{"note":"新备注","tags":["One","one","Two"],"group":"项目B"}""");
         Check(Row(edited).Tags.SequenceEqual(["One", "Two"]) && Row(edited, Second).Note == "新备注",
             "批量备注或标签编辑失败。");
+        const string sealedValue = "mac1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+        var privateEdit = JsonSerializer.Serialize(new { note = "新备注", sealedNotePassword = sealedValue });
+        await Reject(manager.ExecuteAsync("edit", [first, second.Id], privateEdit), "不能向多个账号写入同一密码。");
+        await Reject(manager.ExecuteAsync("edit", [second.Id], """{"note":"","sealedNotePassword":"unprotected"}"""),
+            "密码字段必须是密文。");
+        await manager.ExecuteAsync("edit", [second.Id], privateEdit);
         var exported = await manager.ExecuteAsync("export", [pending.Id, second.Id, second.Id]);
         NoSecrets(exported.ToString());
         var contents = exported.Content!;
         Check(!contents.Contains("fake-access") && !contents.Contains("fake-identity") &&
-            !contents.Contains("fake-password") && !contents.Contains("demo-project"),
+            !contents.Contains("fake-password") && !contents.Contains("demo-project") && !contents.Contains(sealedValue),
             "导出只应提供必要的刷新登录信息。");
         var rows = AntigravityExchange.Parse(contents);
         Check(rows.Length == 2 && rows.Single(row => row.Pending).Login.Email == Pending &&
@@ -179,7 +185,7 @@ internal static class AntigravityManagerChecks
         Check(Row(await manager.ExecuteAsync("list"), Second).NeedsAuth, "失效账号应显示重新授权。");
         network.Authorized = Login(Second, "reauthorized");
         var updated = Row(await manager.ExecuteAsync("authorize", [second]), Second);
-        Check(updated.Id == second && updated.Note == "新备注" && !updated.NeedsAuth,
+        Check(updated.Id == second && updated.Note == "新备注" && updated.SealedNotePassword != null && !updated.NeedsAuth,
             "重新授权应保留原备注与账号标识。");
         network.Validate = login => Task.FromResult(login);
         desktop.Failure = new AgException("请退出客户端后重试。");

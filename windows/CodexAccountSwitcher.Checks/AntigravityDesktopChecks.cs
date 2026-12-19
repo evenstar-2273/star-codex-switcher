@@ -103,6 +103,30 @@ internal static class AntigravityDesktopChecks
                 isolatedStart.Environment["USERPROFILE"] == root && !isolatedStart.Environment.ContainsKey("JETSKI_OAUTH_TOKEN") &&
                 !isolatedStart.Environment.ContainsKey("GEMINI_HOME") && !isolatedStart.Environment.ContainsKey("ANTIGRAVITY_USER_DATA_DIR"),
                 "独立登录只在本次启动中生效，不得从启动器继承其他登录位置。");
+            var proxy = new Uri("http://127.0.0.1:18789");
+            var proxyAddress = proxy.GetLeftPart(UriPartial.Authority);
+            var proxyStart = AntigravityDesktopHost.LaunchInfo(executable, root, false, proxy);
+            Check(new[] { "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY" }.All(key => proxyStart.Environment[key] == proxyAddress) &&
+                proxyStart.ArgumentList.Contains("--proxy-server=" + proxyAddress),
+                "系统代理必须同时传给桌面、HTTPS和原生后端，不能只继承HTTP_PROXY。");
+            Check(new[] { "localhost", "127.0.0.1", "::1" }.All(host => proxyStart.Environment["NO_PROXY"]!.Split(',').Contains(host)) &&
+                proxyStart.ArgumentList.Contains("--proxy-bypass-list=localhost;*.localhost;127.0.0.1;[::1]"),
+                "桌面与原生后端本机通信必须绕过代理。");
+            var inheritedProxy = Environment.GetEnvironmentVariable("HTTPS_PROXY");
+            proxyStart.Environment["NO_PROXY"] = "service.example.invalid";
+            AntigravityDesktopProxy.Apply(proxyStart, proxy);
+            Check(proxyStart.Environment["NO_PROXY"]!.Split(',').Contains("service.example.invalid") &&
+                Environment.GetEnvironmentVariable("HTTPS_PROXY") == inheritedProxy,
+                "代理只影响待启动子进程，保留用户排除项且不能更改全局环境。");
+            var authenticatedProxy = AntigravityDesktopHost.LaunchInfo(executable, root, false,
+                new Uri("http://fixture-user:fixture-password@127.0.0.1:18789"));
+            Check(authenticatedProxy.Environment["HTTPS_PROXY"]!.Contains("fixture-password") &&
+                authenticatedProxy.ArgumentList.SequenceEqual(["--reuse-window"]),
+                "带认证的代理不得把代理凭据写入进程命令行。");
+            var socksProxy = AntigravityDesktopHost.LaunchInfo(executable, root, false, new Uri("socks5h://127.0.0.1:18790"));
+            Check(socksProxy.Environment["HTTPS_PROXY"]!.StartsWith("socks5h://") &&
+                socksProxy.ArgumentList.Any(arg => arg.StartsWith("--proxy-server=socks5://")),
+                "SOCKS远程解析环境参数应保留，Chromium参数使用其支持的协议名。");
             Check(!AntigravityWindowsCredential.IsUnified(directory), "无统一登录标识时应使用旧桌面槽。");
             var unified = Path.Combine(directory, "antigravity-unified-session");
             File.WriteAllText(unified, "marker");

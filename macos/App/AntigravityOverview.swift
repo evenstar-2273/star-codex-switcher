@@ -141,7 +141,7 @@ struct AntigravityOverview: View {
         VStack(spacing: 10) {
             HStack(spacing: 10) {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                TextField("搜索账号…", text: $filter.search).textFieldStyle(.plain)
+                TextField("搜索账号或备注…", text: $filter.search).textFieldStyle(.plain)
                 if !filter.search.isEmpty {
                     Button { filter.search = "" } label: { Image(systemName: "xmark.circle.fill") }.buttonStyle(.plain)
                 }
@@ -250,7 +250,7 @@ struct AntigravityOverview: View {
 
     private func cards(_ slice: [AgAccount]) -> some View {
         ScrollView {
-            LazyVGrid(columns: [list ? GridItem(.flexible()) : GridItem(.adaptive(minimum: 362), spacing: 14, alignment: .top)], spacing: 14) {
+            LazyVGrid(columns: [list ? GridItem(.flexible()) : GridItem(.adaptive(minimum: 320), spacing: 16, alignment: .top)], spacing: 16) {
                 ForEach(slice) { row in
                     AgAccountCard(row: row, selected: inclusion(row.id, in: $selection), masked: masked, compact: list,
                                   refreshing: model.agRefreshes.contains(row.id), refresh: { refresh([row]) },

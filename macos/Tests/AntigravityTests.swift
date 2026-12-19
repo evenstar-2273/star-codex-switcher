@@ -1,6 +1,26 @@
 import Foundation
+import Security
 import Testing
 @testable import StarCodexSwitcher
+
+@Test func agNotePasswordStaysLocalAndBoundToItsAccount() throws {
+    guard ProcessInfo.processInfo.environment["STAR_MAC_KEYCHAIN_TEST"] == "1" else { return }
+    let service = "StarCodexSwitcher.Tests.Notes." + UUID().uuidString
+    let vault = AgNoteVault(service: service)
+    let id = UUID()
+    defer {
+        let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service]
+        SecItemDelete(query as CFDictionary)
+    }
+    let password = " local test only "
+    let value = try vault.seal(password, id: id)
+    #expect(value.hasPrefix("mac1:"))
+    #expect(try vault.open(value, id: id) == password)
+    #expect(throws: (any Error).self) { _ = try vault.open(value, id: UUID()) }
+    #expect(try vault.seal("", id: id).isEmpty)
+    let edit = try AgEdit(note: "测试", sealedNotePassword: value).json()
+    #expect(!edit.contains(password))
+}
 
 @Test func agOptionalQuotaGuideOnlyResetsAfterDetection() {
     var guide = AgCliGuide()

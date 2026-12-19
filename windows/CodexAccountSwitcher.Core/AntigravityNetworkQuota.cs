@@ -77,14 +77,28 @@ public sealed partial class AntigravityNetwork
 
     private static AgQuota[] ReadModels(JsonElement root)
     {
-        if (Field(root, "models") is not { ValueKind: JsonValueKind.Object } models) return [];
+        static AgException InvalidModels() => new("Antigravity 模型额度数据格式不正确，请稍后刷新。");
+        static void OptionalField(JsonElement node, string name, JsonValueKind expected)
+        {
+            var value = Field(node, name);
+            if (value.ValueKind != expected && value.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined))
+                throw InvalidModels();
+        }
+        if (Field(root, "models") is not { ValueKind: JsonValueKind.Object } models) throw InvalidModels();
         var result = new List<AgQuota>();
         foreach (var entry in models.EnumerateObject()) {
+            if (entry.Value.ValueKind != JsonValueKind.Object) throw InvalidModels();
+            var info = Field(entry.Value, "quotaInfo");
+            if (info.ValueKind is not (JsonValueKind.Object or JsonValueKind.Null or JsonValueKind.Undefined)) throw InvalidModels();
+            OptionalField(entry.Value, "displayName", JsonValueKind.String);
+            OptionalField(info, "remainingFraction", JsonValueKind.Number);
+            OptionalField(info, "remaining_fraction", JsonValueKind.Number);
+            OptionalField(info, "resetTime", JsonValueKind.String);
+            OptionalField(info, "reset_time", JsonValueKind.String);
             var name = Text(entry.Value, "displayName") ?? entry.Name;
             var key = (name + " " + entry.Name).ToLowerInvariant();
             if (!key.Contains("gemini") && !key.Contains("claude") && !key.Contains("gpt")) continue;
-            var info = Field(entry.Value, "quotaInfo");
-            if (Percent(info) is { } percent) result.Add(new AgQuota(name, percent, Reset(info), ""));
+            if (Percent(info) is { } percent) result.Add(new AgQuota(name, percent, Reset(info), "", entry.Name));
         }
         return result.ToArray();
     }

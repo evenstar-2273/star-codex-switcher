@@ -51,7 +51,9 @@ jobs:
         timeout-minutes: 2
         env:
           STAR_MAC_KEYCHAIN_TEST: '1'
-        run: swift test --skip-build --filter isolatedMacKeychainRoundTrip
+        run: |
+          swift test --skip-build --filter isolatedMacKeychainRoundTrip
+          swift test --skip-build --filter agNotePasswordStaysLocalAndBoundToItsAccount
       - name: Check shared account behavior and Mac storage
         timeout-minutes: 5
         run: |

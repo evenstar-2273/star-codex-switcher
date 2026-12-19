@@ -6,11 +6,13 @@ public sealed record AgCredential(string Email, string AccessToken, string Refre
     public override string ToString() => "[Antigravity 登录凭据]";
 }
 
-public sealed record AgQuota(string Model, int Percent, long ResetAt = 0, string Window = "5h");
-public sealed record AgRefresh(AgCredential Credential, string? Plan, AgQuota[] Quotas);
+public sealed record AgQuota(string Model, int Percent, long ResetAt = 0, string Window = "5h", string? ModelId = null);
+public sealed record AgRefresh(AgCredential Credential, string? Plan, AgQuota[] Quotas,
+    AgQuota[]? ModelQuotas = null, bool QuotaSummaryStale = false);
 public sealed record AgAccount(Guid Id, string Email, string Name, string Plan, AgQuota[] Quotas,
     long UpdatedAt, bool Current, string Note, string[] Tags, string Group, long DeletedAt,
-    string Error, bool NeedsAuth, long LastUsed, bool RequiresVerification = false, string? VerificationUrl = null);
+    string Error, bool NeedsAuth, long LastUsed, bool RequiresVerification = false, string? VerificationUrl = null,
+    AgQuota[]? ModelQuotas = null, bool QuotaSummaryStale = false, string? SealedNotePassword = null);
 
 public sealed record AgResult(AgAccount[] Accounts, string? Message = null, string? Content = null,
     bool CliAvailable = false, Guid[]? RefreshIds = null)

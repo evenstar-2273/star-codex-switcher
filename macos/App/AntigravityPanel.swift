@@ -12,6 +12,9 @@ struct AgAccountPanel: View {
     @Environment(\.dismiss) private var dismiss
     @State private var tab = 0
     @State private var text = ""
+    @State private var notePassword = ""
+    @State private var passwordLocked = false
+    @State private var passwordVisible = false
     @State private var busy = false
     @State private var failure: String?
     @State private var cancelling = false
@@ -24,7 +27,7 @@ struct AgAccountPanel: View {
         case .cli: "配置 Antigravity CLI"
         case .authorize: "重新授权"
         case .details: "账号详情"
-        case .note: "编辑备注"
+        case .note: "账号备注"
         case .tags: "编辑标签"
         case .group: "移动到分组"
         case .export: "导出账号"
@@ -48,7 +51,7 @@ struct AgAccountPanel: View {
                     Button("关闭") { dismiss() }.keyboardShortcut(.cancelAction).disabled(busy)
                 }
             }
-            if let first {
+            if let first, panel.kind != .note {
                 Text(panel.accounts.count > 1 ? "已选择 \(panel.accounts.count) 个账号" : first.address(masked: masked))
                     .foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
             }
@@ -59,11 +62,17 @@ struct AgAccountPanel: View {
                 Label(failure, systemImage: "exclamationmark.circle").foregroundStyle(.orange)
                     .fixedSize(horizontal: false, vertical: true)
             }
-        }.padding(24).frame(width: 510).interactiveDismissDisabled(busy)
+        }.padding(24).frame(width: panel.kind == .note ? 440 : 510).interactiveDismissDisabled(busy)
             .onAppear {
                 if panel.ids.count == 1, let first {
                     switch panel.kind {
-                    case .note: text = first.note
+                    case .note:
+                        text = first.note
+                        do { notePassword = try AgNoteVault().open(first.sealedNotePassword, id: first.id) }
+                        catch {
+                            passwordLocked = true
+                            failure = "本机无法解锁原密码。仍可修改备注，原密码会保留。"
+                        }
                     case .group: text = first.group
                     case .tags: text = first.tags.joined(separator: "，")
                     default: break
@@ -71,7 +80,11 @@ struct AgAccountPanel: View {
                 }
             }
             .onChange(of: tab) { _, _ in failure = nil }
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
+                passwordVisible = false
+            }
             .onDisappear {
+                notePassword = ""
                 if busy && !cancelling && model.agOperation == "authorize" { cancel() }
             }
     }
@@ -223,10 +236,9 @@ struct AgAccountPanel: View {
                 if !masked {
                     LabeledContent("分组", value: row.group.isEmpty ? "未分组" : row.group)
                     LabeledContent("标签", value: row.tags.isEmpty ? "暂无" : row.tags.joined(separator: " · "))
-                    LabeledContent("备注", value: row.note.isEmpty ? "暂无" : row.note)
                 }
                 if row.deleted { LabeledContent("删除时间", value: AgAccount.time(row.deletedAt)) }
-                ForEach(Array(row.quotas.enumerated()), id: \.offset) { _, value in
+                ForEach(Array(row.periods.enumerated()), id: \.offset) { _, value in
                     Divider()
                     LabeledContent("\(value.model) · \(value.label)", value: "\(value.percent)%")
                     LabeledContent("恢复时间", value: AgAccount.time(value.resetAt)).foregroundStyle(.secondary)
@@ -255,7 +267,26 @@ struct AgAccountPanel: View {
                 Button("未分组") { text = "" }
                 ForEach(groups.filter { !$0.isEmpty }, id: \.self) { group in Button(group) { text = group } }
             }
-        default: TextField("添加备注", text: $text, axis: .vertical).lineLimit(2...5)
+        case .note:
+            if let first { LabeledContent("账号", value: first.address(masked: masked)).lineLimit(1).truncationMode(.middle) }
+            VStack(alignment: .leading, spacing: 6) {
+                Text("密码").foregroundStyle(.secondary)
+                HStack {
+                    if passwordVisible { TextField("选填", text: $notePassword) }
+                    else { SecureField("选填", text: $notePassword) }
+                    Button { passwordVisible.toggle() } label: {
+                        Image(systemName: passwordVisible ? "eye.slash" : "eye")
+                    }.buttonStyle(.plain).accessibilityLabel(passwordVisible ? "隐藏密码" : "显示密码")
+                }.disabled(passwordLocked)
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                Text("备注").foregroundStyle(.secondary)
+                TextEditor(text: $text).font(.body).frame(height: 88).padding(6)
+                    .scrollContentBackground(.hidden)
+                    .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.secondary.opacity(0.3)))
+            }
+        default: EmptyView()
         }
         HStack {
             Spacer()
@@ -264,7 +295,13 @@ struct AgAccountPanel: View {
                     var edit = AgEdit()
                     if panel.kind == .tags { edit.tags = parsedTags }
                     else if panel.kind == .group { edit.group = text }
-                    else { edit.note = text }
+                    else if let first, panel.kind == .note {
+                        guard text.utf16.count <= 1000 else { throw MacFailure(message: "备注最多可填写 1000 个字符。") }
+                        edit.note = text
+                        if !passwordLocked {
+                            edit.sealedNotePassword = try AgNoteVault().seal(notePassword, id: first.id)
+                        }
+                    }
                     try await model.agRequest("edit", ids: panel.ids, text: edit.json())
                     completed()
                 }

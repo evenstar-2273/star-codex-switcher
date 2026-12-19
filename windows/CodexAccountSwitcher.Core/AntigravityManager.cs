@@ -62,18 +62,27 @@ public sealed class AntigravityManager
                 || e.Account.Name == null || e.Account.Plan == null || e.Account.Note == null || e.Account.Group == null
                 || e.Account.Error == null || e.Login.AccessToken == null || (e.Account.Current && e.Account.DeletedAt != 0)
                 || e.Login.RefreshToken == null || e.Account.Tags.Any(t => t == null)
-                || e.Account.Quotas.Any(q => q == null || q.Model == null || q.Window == null || q.Percent is < 0 or > 100))
+                || e.Account.Quotas.Any(InvalidQuota) || e.Account.ModelQuotas?.Any(InvalidQuota) == true)
             || entries.Count(e => e.Account.Current) > 1 || entries.DistinctBy(e => e.Account.Id).Count() != entries.Count
             || entries.DistinctBy(e => e.Account.Email, StringComparer.OrdinalIgnoreCase).Count() != entries.Count)
             throw new AgException("Antigravity 账号文件不完整，已保留原文件。");
         for (int i = 0; i < entries.Count; i++) {
             var account = entries[i].Account;
-            if (account.VerificationUrl != null) entries[i] = entries[i] with {
-                Account = account with { VerificationUrl = account.RequiresVerification ? VerificationLink(account.VerificationUrl, account.Email) : null }
+            var legacyModels = account.Quotas.Where(q => q.Window.Length == 0).ToArray();
+            if (legacyModels.Length > 0) account = account with {
+                Quotas = account.Quotas.Where(q => q.Window.Length > 0).ToArray(),
+                ModelQuotas = account.ModelQuotas ?? legacyModels,
+                QuotaSummaryStale = true
             };
+            if (account.VerificationUrl != null) account = account with {
+                VerificationUrl = account.RequiresVerification ? VerificationLink(account.VerificationUrl, account.Email) : null
+            };
+            entries[i] = entries[i] with { Account = account };
         }
         return entries;
     }
+
+    private static bool InvalidQuota(AgQuota q) => q == null || q.Model == null || q.Window == null || q.Percent is < 0 or > 100;
 
     private T Store<T>(Func<List<Entry>, T> operation, bool write = false)
     {
@@ -141,6 +150,8 @@ public sealed class AntigravityManager
                 }))));
             case "edit" or "delete" or "restore" or "purge" when ids.Length > 0:
                 var edit = action == "edit" ? JsonNode.Parse(text ?? "") as JsonObject ?? throw Stale() : null;
+                if (ids.Length != 1 && edit?.ContainsKey("sealedNotePassword") == true)
+                    throw new AgException("密码只能为单个账号保存。");
                 Store(list => {
                     foreach (var id in ids) {
                         var i = list.FindIndex(item => item.Account.Id == id);
@@ -264,7 +275,10 @@ public sealed class AntigravityManager
                     try {
                         var fresh = await network.RefreshAsync(start.Login, token);
                         Update(start, fresh.Credential, account => account with {
-                            UpdatedAt = Now, Quotas = fresh.Quotas, Plan = fresh.Plan ?? account.Plan,
+                            UpdatedAt = Now,
+                            Quotas = fresh.QuotaSummaryStale ? account.Quotas.Where(q => q.Window.Length > 0).ToArray() : fresh.Quotas,
+                            ModelQuotas = fresh.ModelQuotas ?? account.ModelQuotas,
+                            QuotaSummaryStale = fresh.QuotaSummaryStale, Plan = fresh.Plan ?? account.Plan,
                             Error = "", NeedsAuth = false, RequiresVerification = false, VerificationUrl = null
                         });
                     } catch (AgCancellationException ex) {

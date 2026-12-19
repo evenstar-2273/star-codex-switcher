@@ -392,7 +392,7 @@ public sealed partial class MainWindow
         }
         var pages = (rows.Length - 1) / agPageSize + 1;
         agPage = Math.Clamp(agPage, 0, pages - 1);
-        Panel grid = agMode == 0 ? new AdaptiveCardGrid() : new StackPanel();
+        Panel grid = agMode == 0 ? new AgCardGrid() : new StackPanel();
         grid.Margin = new Thickness(-8, -8, -8, 0);
         foreach (var a in rows.Skip(agPage * agPageSize).Take(agPageSize)) grid.Children.Add(AgCard(a));
         agCards.Children.Add(grid);

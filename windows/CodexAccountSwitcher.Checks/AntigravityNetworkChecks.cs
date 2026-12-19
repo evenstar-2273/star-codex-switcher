@@ -20,6 +20,13 @@ internal static class AntigravityNetworkChecks
         """;
     private static readonly AgCredential Current = new(Email, "sample-access", "sample-refresh", 4102444800, IdToken: "sample-id");
 
+    private sealed class QuotaOnlyNetwork(IAgNetwork network) : IAgNetwork
+    {
+        public Task<AgCredential> AuthorizeAsync(CancellationToken ct) => Task.FromResult(Current);
+        public Task<AgCredential> ValidateAsync(AgCredential input, CancellationToken ct) => Task.FromResult(input);
+        public Task<AgRefresh> RefreshAsync(AgCredential input, CancellationToken ct) => network.RefreshAsync(input, ct);
+    }
+
     private static void Check(bool condition, string label)
     {
         if (!condition) throw new InvalidOperationException("Antigravity 网络检查失败，" + label);
@@ -27,6 +34,7 @@ internal static class AntigravityNetworkChecks
 
     private sealed class FakeHandler : HttpMessageHandler
     {
+        internal readonly List<string> Actions = [];
         internal Func<string, (int, string)> Reply = action => action switch {
             "userinfo" => (200, User), "loadCodeAssist" => (200, Tier),
             _ => throw new InvalidOperationException("意外的网络请求")
@@ -37,10 +45,32 @@ internal static class AntigravityNetworkChecks
             Check(url.Scheme == "https" && url.Query.Length == 0 && request.Headers.Authorization?.Scheme == "Bearer", "请求认证");
             Check(request.Headers.Authorization?.Parameter == Current.AccessToken, "只发送更新后的访问令牌");
             var action = url.Host == "www.googleapis.com" ? "userinfo" : url.AbsolutePath.Split(':').Last();
+            Actions.Add(action);
             if (action != "userinfo") {
                 Check(request.Method == HttpMethod.Post, "查询方式");
                 var payload = await request.Content!.ReadAsStringAsync(ct);
                 Check(!payload.Contains("sample-"), "请求体不暴露凭据");
+                var os = OperatingSystem.IsMacOS() ? "darwin" : "windows";
+                var arch = System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture == System.Runtime.InteropServices.Architecture.Arm64 ? "arm64" : "amd64";
+                var native = AntigravityNetwork.NativeVersions;
+                if (action == "loadCodeAssist") {
+                    Check(request.Headers.UserAgent.ToString() == $"antigravity/{native.Ide} {os}/{arch} google-api-nodejs-client/{native.GoogleClient}" &&
+                        request.Headers.GetValues("x-goog-api-client").Single() == "gl-node/22.21.1" &&
+                        request.Headers.Accept.ToString() == "*/*", "订阅元数据请求使用 Cockpit 原生客户端标识");
+                    using var doc = JsonDocument.Parse(payload);
+                    var metadata = doc.RootElement.GetProperty("metadata");
+                    Check(doc.RootElement.GetProperty("mode").GetString() == "FULL_ELIGIBILITY_CHECK" &&
+                        metadata.GetProperty("ideName").GetString() == "antigravity" && metadata.GetProperty("ideType").GetString() == "ANTIGRAVITY" &&
+                        metadata.GetProperty("pluginType").GetString() == "GEMINI" && metadata.GetProperty("ideVersion").GetString() == native.Ide &&
+                        metadata.GetProperty("pluginVersion").GetString() == typeof(AntigravityNetwork).Assembly.GetName().Version?.ToString(3) &&
+                        metadata.GetProperty("updateChannel").GetString() == "stable", "订阅查询包含完整原生元数据，插件版本使用本应用版本");
+                    if (payload.Contains("example-project"))
+                        Check(doc.RootElement.GetProperty("cloudaicompanionProject").GetString() == "example-project" &&
+                            metadata.GetProperty("duetProject").GetString() == "example-project", "真实项目上下文同时传到顶层和元数据");
+                } else {
+                    Check(request.Headers.UserAgent.ToString() == $"antigravity/{native.Ide} (aidev_client; os_type={os}; arch={arch}; cl=1003475615)" &&
+                        !request.Headers.Contains("x-goog-api-client"), "模型与周期额度使用 Cockpit 云代码请求标识");
+                }
                 if (payload.Contains("example-project") && action != "loadCodeAssist")
                     Check(url.Host == "cloudcode-pa.googleapis.com", "企业项目路由");
             }
@@ -73,6 +103,7 @@ internal static class AntigravityNetworkChecks
         internal Action? OnRevoked;
         internal CancellationTokenSource? CancelIdentity, CancelQuota;
         internal int RejectQuota;
+        internal string? RejectQuotaAction;
         private static HttpResponseMessage Reply(string body, HttpStatusCode status = HttpStatusCode.OK) =>
             new(status) { Content = new StringContent(body, Encoding.UTF8, "application/json") };
 
@@ -112,7 +143,7 @@ internal static class AntigravityNetworkChecks
             } else if (request.RequestUri?.Host == "daily-cloudcode-pa.googleapis.com") {
                 CancelQuota?.Cancel();
                 ct.ThrowIfCancellationRequested();
-                if (RejectQuota > 0) {
+                if (RejectQuota > 0 && (RejectQuotaAction == null || request.RequestUri.AbsolutePath.EndsWith(RejectQuotaAction, StringComparison.Ordinal))) {
                     RejectQuota--;
                     return Reply("{}", HttpStatusCode.Unauthorized);
                 }
@@ -120,6 +151,7 @@ internal static class AntigravityNetworkChecks
                 if (VerifyAccount) return Reply(Verify, HttpStatusCode.Forbidden);
                 body = request.RequestUri.AbsolutePath.Split(':').Last() switch {
                     "loadCodeAssist" => """{"currentTier":{"name":"Standard"}}""",
+                    "fetchAvailableModels" => """{"models":{}}""",
                     "retrieveUserQuotaSummary" => """{"groups":[{"buckets":[{"bucketId":"gemini-5h","remainingFraction":0.75}]}]}""",
                     _ => throw new InvalidOperationException("意外的额度请求")
                 };
@@ -348,10 +380,245 @@ internal static class AntigravityNetworkChecks
         }
     }
 
+    private static async Task CheckModelQuotaBeforeSummaryAsync()
+    {
+        const string metadata = """{"currentTier":{"id":"free-tier"}}""";
+        const string models = """{"models":{"gemini-free":{"displayName":"Gemini Free","quotaInfo":{"remainingFraction":0.75,"resetTime":"2030-01-01T00:00:00Z"}},"claude-free":{"displayName":"Claude Free","quotaInfo":{"remainingFraction":0.5}}}}""";
+        const string subscription = """{"error":{"message":"Subscription required","details":[{"reason":"SUBSCRIPTION_REQUIRED"}]}}""";
+        const string terms = """{"error":{"details":[{"reason":"TOS_VIOLATION"}]}}""";
+        const string window = """{"groups":[{"buckets":[{"bucketId":"gemini-5h","remainingFraction":0.2}]}]}""";
+        var handler = new FakeHandler();
+        using var client = new HttpClient(handler);
+        var network = new AntigravityNetwork(client, () => null,
+            oauth: new AgGoogleOAuth(ClientId, "test-only", (_, _) => throw new InvalidOperationException("额度检查不得打开浏览器")));
+        var ct = CancellationToken.None;
+        foreach (var metadataRestricted in new[] { false, true }) {
+            handler.Actions.Clear();
+            handler.Reply = action => action switch {
+                "loadCodeAssist" => metadataRestricted ? (403, subscription) : (200, metadata),
+                "fetchAvailableModels" => (200, models),
+                "retrieveUserQuotaSummary" => (403, subscription),
+                _ => throw new InvalidOperationException("意外的接口")
+            };
+            var result = await network.RefreshAsync(Current, ct);
+            Check(handler.Actions.SequenceEqual(new[] { "loadCodeAssist", "fetchAvailableModels", "retrieveUserQuotaSummary" }),
+                "按 Cockpit 先读取模型，再查询周期摘要");
+            Check(result.Plan == (metadataRestricted ? null : "FREE") && result.Quotas.Length == 0 &&
+                result.QuotaSummaryStale && result.ModelQuotas!.SequenceEqual(new[] {
+                new AgQuota("Gemini Free", 75, 1893456000, "", "gemini-free"), new AgQuota("Claude Free", 50, 0, "", "claude-free")
+            }), "Free模型明细独立保存并保留真实模型ID，不被摘要订阅限制覆盖，也不冒充周期额度");
+        }
+
+        foreach (var emptyModels in new[] { """{"models":{}}""", """{"models":{"gemini-free":{"displayName":"Gemini Free"}}}""",
+            """{"models":{"gemini-free":{"displayName":null,"quotaInfo":{"remainingFraction":null,"remaining_fraction":null,"resetTime":null,"reset_time":null}}}}""" }) {
+            foreach (var restrictedSummary in new[] { false, true }) {
+                handler.Reply = action => action switch {
+                    "loadCodeAssist" => (200, metadata), "fetchAvailableModels" => (200, emptyModels),
+                    "retrieveUserQuotaSummary" => restrictedSummary ? (403, subscription) : (200, """{"groups":[]}"""),
+                    _ => throw new InvalidOperationException()
+                };
+                var empty = await network.RefreshAsync(Current, ct);
+                Check(empty.Plan == "FREE" && empty.Quotas.Length == 0 && empty.ModelQuotas is { Length: 0 } &&
+                    empty.QuotaSummaryStale == restrictedSummary,
+                    "Free 模型请求成功但无额度且摘要为空或单独限制订阅时，应正常返回空额度");
+            }
+        }
+        handler.Reply = action => action switch {
+            "loadCodeAssist" => (200, "{}"), "fetchAvailableModels" => (200, """{"models":{}}"""),
+            "retrieveUserQuotaSummary" => (403, subscription), _ => throw new InvalidOperationException()
+        };
+        Check((await network.RefreshAsync(Current, ct)).Plan == null, "无套餐元数据的账号不能因空额度被硬标成 Free");
+
+        var root = SecureFiles.ResolveStorageRoot(Path.Combine(Path.GetTempPath(), "star-ag-empty-quota-" + Guid.NewGuid().ToString("N")));
+        try {
+            var manager = new AntigravityManager(root, new QuotaOnlyNetwork(network));
+            var account = (await manager.ExecuteAsync("authorize", ct: ct)).Accounts.Single();
+            handler.Reply = action => action switch {
+                "loadCodeAssist" => (200, metadata), "fetchAvailableModels" => (403, subscription),
+                _ => throw new InvalidOperationException()
+            };
+            Check((await manager.ExecuteAsync("refresh", [account.Id], ct: ct)).Accounts.Single().Error.Contains("订阅"),
+                "合成账号先记录真实模型订阅错误");
+            handler.Reply = action => action switch {
+                "loadCodeAssist" => (200, metadata), "fetchAvailableModels" => (200, """{"models":{}}"""),
+                "retrieveUserQuotaSummary" => (403, subscription), _ => throw new InvalidOperationException()
+            };
+            var refreshed = (await manager.ExecuteAsync("refresh", [account.Id], ct: ct)).Accounts.Single();
+            Check(refreshed.Id == account.Id && refreshed.Plan == "FREE" && refreshed.Quotas.Length == 0 &&
+                refreshed.UpdatedAt > account.UpdatedAt && refreshed.Error == "" && !refreshed.NeedsAuth && !refreshed.RequiresVerification,
+                "正常空额度要写入刷新时间、保留 Free、清除之前的订阅误报且不禁用切换");
+            handler.Reply = action => action switch {
+                "loadCodeAssist" => (200, metadata), "fetchAvailableModels" => (200, """{"models":{}}"""),
+                "retrieveUserQuotaSummary" => (503, "{}"), _ => throw new InvalidOperationException()
+            };
+            var failed = (await manager.ExecuteAsync("refresh", [account.Id], ct: ct)).Accounts.Single();
+            Check(failed.Error.Length == 0 && failed.QuotaSummaryStale && failed.ModelQuotas is { Length: 0 } && failed.Plan == "FREE",
+                "模型成功且摘要临时失败时保留正常登录，并标记周期额度未更新");
+
+            handler.Reply = action => action switch {
+                "loadCodeAssist" => (200, metadata), "fetchAvailableModels" => (200, models),
+                "retrieveUserQuotaSummary" => (200, window), _ => throw new InvalidOperationException()
+            };
+            var cached = (await manager.ExecuteAsync("refresh", [account.Id], ct: ct)).Accounts.Single();
+            Check(cached.Quotas.Length == 1 && cached.ModelQuotas is { Length: 2 } && cached.Error.Length == 0 && !cached.QuotaSummaryStale,
+                "模型明细和周期额度分别保存");
+            foreach (var summaryFailure in new[] { 403, 503 }) {
+                handler.Reply = action => action switch {
+                    "loadCodeAssist" => (200, metadata), "fetchAvailableModels" => (200, models),
+                    "retrieveUserQuotaSummary" => (summaryFailure, summaryFailure == 403 ? subscription : "{}"),
+                    _ => throw new InvalidOperationException()
+                };
+                var stale = (await manager.ExecuteAsync("refresh", [account.Id], ct: ct)).Accounts.Single();
+                Check(stale.Error.Length == 0 && stale.QuotaSummaryStale && stale.Quotas.SequenceEqual(cached.Quotas) &&
+                    stale.ModelQuotas!.SequenceEqual(cached.ModelQuotas!), "摘要订阅限制或临时失败保留旧周期，模型明细独立更新");
+            }
+            handler.Reply = action => action switch {
+                "loadCodeAssist" => (200, metadata), "fetchAvailableModels" => (403, "{}"),
+                "retrieveUserQuotaSummary" => (200, window), _ => throw new InvalidOperationException()
+            };
+            var summaryOnly = (await manager.ExecuteAsync("refresh", [account.Id], ct: ct)).Accounts.Single();
+            Check(summaryOnly.Error.Length == 0 && !summaryOnly.QuotaSummaryStale && summaryOnly.ModelQuotas!.SequenceEqual(cached.ModelQuotas!),
+                "模型请求失败但周期摘要成功时保留历史模型明细");
+            handler.Reply = action => action switch {
+                "loadCodeAssist" => (200, metadata), "fetchAvailableModels" => (200, """{"models":{}}"""),
+                "retrieveUserQuotaSummary" => (200, """{"groups":[]}"""), _ => throw new InvalidOperationException()
+            };
+            var cleared = (await manager.ExecuteAsync("refresh", [account.Id], ct: ct)).Accounts.Single();
+            Check(cleared.Quotas.Length == 0 && cleared.ModelQuotas is { Length: 0 } && !cleared.QuotaSummaryStale && cleared.Error.Length == 0,
+                "模型及摘要成功返回空数据时分别清空缓存，不伪装为未更新");
+            handler.Reply = action => action switch {
+                "loadCodeAssist" => (200, metadata), "fetchAvailableModels" => (200, models),
+                "retrieveUserQuotaSummary" => (200, window), _ => throw new InvalidOperationException()
+            };
+            cached = (await manager.ExecuteAsync("refresh", [account.Id], ct: ct)).Accounts.Single();
+            foreach (var malformed in new[] { "null", "[]", "{}", """{"models":[]}""", """{"models":null}""",
+                """{"models":{"gemini":null}}""", """{"models":{"gemini":[]}}""", """{"models":{"gemini":{"quotaInfo":[]}}}""",
+                """{"models":{"gemini":{"displayName":123}}}""",
+                """{"models":{"gemini":{"quotaInfo":{"remainingFraction":"0.5"}}}}""",
+                """{"models":{"gemini":{"quotaInfo":{"remaining_fraction":false}}}}""",
+                """{"models":{"gemini":{"quotaInfo":{"resetTime":1893456000}}}}""",
+                """{"models":{"gemini":{"quotaInfo":{"reset_time":{}}}}}""" }) {
+                foreach (var restrictedSummary in new[] { false, true }) {
+                    handler.Reply = action => action switch {
+                        "loadCodeAssist" => (200, metadata), "fetchAvailableModels" => (200, malformed),
+                        "retrieveUserQuotaSummary" => restrictedSummary ? (403, subscription) : (200, """{"groups":[]}"""),
+                        _ => throw new InvalidOperationException()
+                    };
+                    var rejected = (await manager.ExecuteAsync("refresh", [account.Id], ct: ct)).Accounts.Single();
+                    Check(rejected.Error.Length > 0 && rejected.UpdatedAt == cached.UpdatedAt &&
+                        rejected.Quotas.SequenceEqual(cached.Quotas) && rejected.ModelQuotas!.SequenceEqual(cached.ModelQuotas!) &&
+                        !rejected.NeedsAuth && !rejected.RequiresVerification,
+                        "畸形HTTP200不是正常空额度，摘要为空或限制订阅时必须保留上次额度和更新时间");
+                }
+                handler.Reply = action => action switch {
+                    "loadCodeAssist" => (200, metadata), "fetchAvailableModels" => (200, malformed),
+                    "retrieveUserQuotaSummary" => (200, window), _ => throw new InvalidOperationException()
+                };
+                var fallback = await network.RefreshAsync(Current, ct);
+                Check(fallback.Quotas.Single() == new AgQuota("Gemini", 20) && fallback.ModelQuotas == null && !fallback.QuotaSummaryStale,
+                    "模型响应畸形时仍接受摘要接口明确返回的有效额度，并保留历史模型明细");
+            }
+            var legacy = cached with { Quotas = [cached.Quotas[0], new AgQuota("Gemini Legacy", 42, 0, "")], ModelQuotas = null };
+            SecureFiles.AtomicWrite(Path.Combine(root, "antigravity", "accounts.json"),
+                JsonSerializer.SerializeToUtf8Bytes(new[] { new { Account = legacy, Login = Current } }));
+            var migrated = (await manager.ExecuteAsync("list", ct: ct)).Accounts.Single();
+            Check(migrated.Quotas.SequenceEqual(cached.Quotas) && migrated.ModelQuotas!.Single() == new AgQuota("Gemini Legacy", 42, 0, "") &&
+                migrated.QuotaSummaryStale, "读取旧版空Window模型缓存时迁移到明细，保留真实周期，不伪造或丢失额度");
+            await manager.ExecuteAsync("edit", [account.Id], """{"note":"兼容性检查"}""", ct);
+            var reloaded = (await new AntigravityManager(root, new QuotaOnlyNetwork(network)).ExecuteAsync("list", ct: ct)).Accounts.Single();
+            Check(reloaded.Quotas.SequenceEqual(migrated.Quotas) && reloaded.ModelQuotas!.SequenceEqual(migrated.ModelQuotas!),
+                "旧缓存迁移保存后重新加载仍保持周期和模型分离");
+        } finally { SecureFiles.DeleteOwnedDirectory(Path.GetDirectoryName(root)!, root); }
+
+        foreach (var endpoint in new[] { "fetchAvailableModels", "retrieveUserQuotaSummary" }) {
+            foreach (var (body, verification) in new[] { (Verify, true), (terms, false),
+                ("""{"error":{"message":"Subscription required","details":[{"reason":"SUBSCRIPTION_REQUIRED","metadata":{"validation_url":"https://accounts.google.com/verify"}}]}}""", true) }) {
+                handler.Actions.Clear();
+                handler.Reply = action => action == endpoint ? (403, body) : action switch {
+                    "loadCodeAssist" => (200, metadata), "fetchAvailableModels" => (200, models),
+                    "retrieveUserQuotaSummary" => (200, window), _ => throw new InvalidOperationException()
+                };
+                var failure = await FailureAsync(() => network.RefreshAsync(Current, ct));
+                Check(failure.RequiresVerification == verification && !failure.NeedsAuth && failure.Updated != null &&
+                    (verification ? failure.VerificationUrl?.StartsWith("https://accounts.google.com/verify") == true : failure.Message.Contains("服务条款")),
+                    "模型或摘要的网页验证与停用限制必须保留，含订阅文案的验证链接优先处理");
+                Check(endpoint != "fetchAvailableModels" || !handler.Actions.Contains("retrieveUserQuotaSummary"),
+                    "模型接口明确拒绝后不能用摘要接口绕过限制");
+            }
+        }
+
+        handler.Actions.Clear();
+        handler.Reply = action => action switch {
+            "loadCodeAssist" => (200, metadata), "fetchAvailableModels" => (403, subscription),
+            _ => throw new InvalidOperationException("模型接口明确订阅拒绝后不应查询摘要")
+        };
+        var denied = await FailureAsync(() => network.RefreshAsync(Current, ct));
+        Check(denied.Message.Contains("订阅") && !denied.RequiresVerification && !denied.NeedsAuth,
+            "模型接口真实订阅拒绝不能当作摘要的假性错误忽略");
+
+        foreach (var summaryAllowed in new[] { false, true }) {
+            handler.Reply = action => action switch {
+                "loadCodeAssist" => (200, metadata), "fetchAvailableModels" => (403, """{"error":{"message":"Permission denied"}}"""),
+                "retrieveUserQuotaSummary" => summaryAllowed ? (200, window) : (403, subscription),
+                _ => throw new InvalidOperationException()
+            };
+            if (summaryAllowed) {
+                var result = await network.RefreshAsync(Current, ct);
+                Check(result.Quotas.Single() == new AgQuota("Gemini", 20), "模型普通403时仍接受官方摘要明确返回的有效额度");
+            } else {
+                var failure = await FailureAsync(() => network.RefreshAsync(Current, ct));
+                Check(failure.Message.Contains("订阅"), "模型未成功时，摘要的明确订阅拒绝仍保留");
+            }
+        }
+
+        var revokedHandler = new GoogleFixture { RejectQuota = 2, RejectQuotaAction = "fetchAvailableModels" };
+        using var revokedClient = new HttpClient(revokedHandler);
+        var revokedNetwork = new AntigravityNetwork(revokedClient, () => null,
+            oauth: new AgGoogleOAuth(ClientId, "test-only", (_, _) => throw new InvalidOperationException("额度检查不得打开浏览器")));
+        var revoked = await FailureAsync(() => revokedNetwork.RefreshAsync(new AgCredential(Email, "sample-first",
+            "1/sample-refresh", 4102444800, OAuthClientId: ClientId), ct));
+        Check(revoked.NeedsAuth && revokedHandler.Renewals == 1 && revokedHandler.RejectQuota == 0 &&
+            revoked.Updated?.AccessToken == "sample-renewed", "模型401只续期重试一次，持续失效不能被摘要有效额度掩盖，并保留续期结果");
+    }
+
+    private static void CheckNativeVersions()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "star-ag-native-metadata-" + Guid.NewGuid().ToString("N"));
+        var app = Path.Combine(root, "resources", "app");
+        var package = Path.Combine(app, "package.json");
+        var product = Path.Combine(app, "product.json");
+        var google = Path.Combine(app, "node_modules", "google-auth-library", "package.json");
+        Directory.CreateDirectory(Path.GetDirectoryName(google)!);
+        var defaults = new AntigravityNetwork.NativeVersionInfo("2.25.0", "10.3.0");
+        Check(AntigravityNetwork.ReadNativeVersions([app]) == defaults, "未安装桌面客户端时原生请求版本使用默认值");
+        File.WriteAllText(package, """{"version":"2.35.0"}""");
+        File.WriteAllText(product, """{"ideVersion":"2.36.0","version":"1.108.0"}""");
+        File.WriteAllText(google, """{"version":"10.4.0"}""");
+        Check(AntigravityNetwork.ReadNativeVersions([app]) == new AntigravityNetwork.NativeVersionInfo("2.36.0", "10.4.0"),
+            "优先使用产品版本和已安装Google客户端版本");
+        File.WriteAllText(product, "[]");
+        File.WriteAllText(google, """{"version":"10.4.0\r\nInjected: value"}""");
+        Check(AntigravityNetwork.ReadNativeVersions([app]) == new AntigravityNetwork.NativeVersionInfo("2.35.0", "10.3.0"),
+            "无效产品元数据和请求头注入版本安全回退");
+        File.WriteAllText(package, """{"version":"1.108.0"}""");
+        Check(AntigravityNetwork.ReadNativeVersions([app]) == defaults, "原生协议版本保持Cockpit最小兼容版本");
+        foreach (var invalid in new[] { "null", "[]", "{}", "{", "{\"version\":123}", "{\"version\":\"garbage\"}", new string(' ', 1024 * 1024 + 1) }) {
+            File.WriteAllText(package, invalid);
+            Check(AntigravityNetwork.ReadNativeVersions([app]) == defaults, "畸形或超大版本文件不会阻断网络查询");
+        }
+        Check(AntigravityNetwork.NormalizeDesktopVersion("2.36.0.0") == "2.36.0" &&
+            AntigravityNetwork.NormalizeDesktopVersion("2.36.0") == "2.36.0" &&
+            AntigravityNetwork.NormalizeDesktopVersion("2.36.0\r\nInjected: value") == null &&
+            AntigravityNetwork.NormalizeDesktopVersion("2.36") == null,
+            "Windows原生产品版本规范化为三段并拒绝无效版本");
+    }
+
     internal static async Task RunAsync()
     {
+        CheckNativeVersions();
         await CheckGoogleOAuthAsync();
         await CheckRenewalCompatibilityAsync();
+        await CheckModelQuotaBeforeSummaryAsync();
         var handler = new FakeHandler();
         using var client = new HttpClient(handler);
         var homes = new HashSet<string>();
@@ -399,6 +666,7 @@ internal static class AntigravityNetworkChecks
         var direct = new AntigravityNetwork(client, () => null, (_, _) => throw new InvalidOperationException("不应启动 CLI"), oauth: issuer);
         handler.Reply = action => action switch {
             "loadCodeAssist" => (200, Tier.Replace("g1-ultra-tier", "g1-ultra-lite-tier")),
+            "fetchAvailableModels" => (200, """{"models":{}}"""),
             "retrieveUserQuotaSummary" => (200, """
                 {"groups":[{"buckets":[{"bucketId":"3p-5h","remainingFraction":0},
                   {"bucketId":"claude:weekly","remainingFraction":0.505},{"bucketId":"gemini-5h","remainingFraction":0.29},
@@ -421,10 +689,11 @@ internal static class AntigravityNetworkChecks
             _ => (200, """{"models":{"gemini-3":{"displayName":"Gemini 3","quotaInfo":{"remainingFraction":0.25}}}}""")
         };
         var model = await direct.RefreshAsync(Current, ct);
-        Check(model.Plan == "FREE" && model.Quotas.Single() == new AgQuota("Gemini 3", 25, 0, ""), "仅模型额度不伪造周期");
+        Check(model.Plan == "FREE" && model.Quotas.Length == 0 && model.QuotaSummaryStale &&
+            model.ModelQuotas!.Single() == new AgQuota("Gemini 3", 25, 0, "", "gemini-3"), "仅模型额度保存到明细，不冒充周期额度");
         handler.Reply = _ => (200, """{"groups":[],"models":{}}""");
-        var empty = await FailureAsync(() => direct.RefreshAsync(Current, ct));
-        Check(!empty.NeedsAuth && empty.Message.Contains("额度"), "空额度不清空已保存的窗口");
+        var empty = await direct.RefreshAsync(Current, ct);
+        Check(empty.Quotas.Length == 0 && empty.Plan == null, "接口明确返回空额度时应成功，并保持未知套餐为未知");
         handler.Reply = _ => (403, Verify.Replace("accounts.google.com", "accounts.google.com.example.test"));
         var invalidUrl = await FailureAsync(() => direct.RefreshAsync(Current, ct));
         Check(invalidUrl.RequiresVerification && invalidUrl.VerificationUrl == null, "拒绝伪装验证地址");

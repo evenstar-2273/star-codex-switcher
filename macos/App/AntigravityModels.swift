@@ -79,7 +79,10 @@ struct AgAccount: Decodable, Sendable, Identifiable {
     let lastUsed: Int
     let requiresVerification: Bool?
     let verificationUrl: String?
+    let sealedNotePassword: String?
+    let quotaSummaryStale: Bool?
 
+    var hasNote: Bool { !note.isEmpty || sealedNotePassword?.isEmpty == false }
     var deleted: Bool { deletedAt > 0 }
     var canSwitch: Bool { !deleted && !needsAuth && requiresVerification != true }
     var verificationLink: URL? {
@@ -90,9 +93,12 @@ struct AgAccount: Decodable, Sendable, Identifiable {
         return url
     }
     var tier: String { plan.isEmpty ? "未知" : plan.uppercased() }
-    var models: [String] { quotas.map(\.model).reduce(into: []) { if !$0.contains($1) { $0.append($1) } } }
+    var periods: [AgQuota] {
+        quotas.filter { !$0.window.isEmpty && !(tier == "FREE" && $0.window.lowercased() == "5h") }
+    }
+    var models: [String] { periods.map(\.model).reduce(into: []) { if !$0.contains($1) { $0.append($1) } } }
     func score(_ model: String = "") -> Int {
-        let values = quotas.filter { model.isEmpty || $0.model == model }
+        let values = periods.filter { model.isEmpty || $0.model == model }
         guard !values.isEmpty else { return 0 }
         return Int((Double(values.map(\.percent).reduce(0, +)) / Double(values.count)).rounded())
     }
@@ -135,7 +141,7 @@ struct AgFilter: Equatable {
         return accounts.filter { account in
             account.deleted == trash &&
             (group == nil || account.group == group) &&
-            (query.isEmpty || account.email.localizedCaseInsensitiveContains(query)) &&
+            (query.isEmpty || account.email.localizedCaseInsensitiveContains(query) || account.note.localizedCaseInsensitiveContains(query)) &&
             (plans.isEmpty || plans.contains(account.tier)) &&
             (tags.isEmpty || !tags.isDisjoint(with: account.tags)) &&
             (!validOnly || (!account.needsAuth && account.requiresVerification != true && account.error.isEmpty))
@@ -157,13 +163,14 @@ struct AgFilter: Equatable {
         case .updated: account.updatedAt > 0 ? account.updatedAt : nil
         case .switched: account.lastUsed > 0 ? account.lastUsed : nil
         case .model(let name): account.score(name)
-        case .reset(let name): account.quotas.filter { $0.model == name && $0.resetAt > 0 }.map(\.resetAt).min()
+        case .reset(let name): account.periods.filter { $0.model == name && $0.resetAt > 0 }.map(\.resetAt).min()
         }
     }
 }
 
 struct AgEdit: Encodable {
     var note: String?
+    var sealedNotePassword: String?
     var tags: [String]?
     var group: String?
 

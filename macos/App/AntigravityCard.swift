@@ -18,7 +18,7 @@ struct AgAccountCard: View {
     private var highlight: Bool { row.current || selected }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: compact ? 8 : 13) {
+        VStack(alignment: .leading, spacing: compact ? 8 : 10) {
             HStack(spacing: 8) {
                 Toggle("选择账号", isOn: $selected).labelsHidden().toggleStyle(.checkbox)
                 Button { show(.details) } label: {
@@ -38,8 +38,12 @@ struct AgAccountCard: View {
                 if !row.deleted {
                     Spacer(minLength: 0)
                     Button { show(.note) } label: {
-                        Label(row.note.isEmpty ? "加备注" : (masked ? "有备注" : row.note), systemImage: "note.text")
-                            .lineLimit(1)
+                        Label(row.hasNote ? "账号备注" : "加备注", systemImage: "doc.text")
+                            .lineLimit(1).fixedSize().fontWeight(.semibold)
+                            .foregroundStyle(row.hasNote ? Color.accentColor : Color.secondary)
+                            .padding(.horizontal, 8).padding(.vertical, 4)
+                            .background((row.hasNote ? Color.accentColor : Color.secondary).opacity(0.1), in: Capsule())
+                            .overlay(Capsule().stroke((row.hasNote ? Color.accentColor : Color.secondary).opacity(0.35)))
                     }.buttonStyle(.plain)
                 }
             }.font(.caption).foregroundStyle(.secondary)
@@ -58,14 +62,18 @@ struct AgAccountCard: View {
                         if row.needsAuth { Button("重新授权") { show(.authorize) }.fixedSize() }
                     }.padding(8).background(.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
                 }
-                if row.quotas.isEmpty {
-                    Text("暂无额度信息").font(.caption).foregroundStyle(.secondary)
+                if row.periods.isEmpty {
+                    Text("暂无配额数据").font(.caption).foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity).padding(.vertical, compact ? 0 : 12)
                 } else {
+                    if row.quotaSummaryStale == true {
+                        Text("刷新失败，以下为上次成功数据").font(.caption).foregroundStyle(.secondary)
+                    }
                     TimelineView(.periodic(from: .now, by: 30)) { tick in
                         if compact {
                             ScrollView(.horizontal, showsIndicators: false) {
                                 HStack(spacing: 18) {
-                                    ForEach(Array(row.quotas.enumerated()), id: \.offset) { _, value in
+                                    ForEach(Array(row.periods.enumerated()), id: \.offset) { _, value in
                                         HStack(spacing: 5) {
                                             Text("\(value.model) · \(value.label)")
                                             Text("\(value.percent)%").bold().foregroundStyle(tone(value.percent))
@@ -78,17 +86,21 @@ struct AgAccountCard: View {
                     }
                 }
             }
-            Divider()
-            actions
+            VStack(spacing: compact ? 8 : 10) {
+                Divider()
+                actions
+            }.frame(maxHeight: .infinity, alignment: .bottom)
         }
-        .padding(compact ? 12 : 16)
+        .padding(.horizontal, compact ? 12 : 14)
+        .padding(.top, compact ? 12 : 16)
+        .padding(.bottom, 12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 16))
         .overlay(RoundedRectangle(cornerRadius: 16).stroke(highlight ? Color.blue : .secondary.opacity(0.2), lineWidth: highlight ? 1.5 : 1))
     }
 
     private var actions: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 5) {
             icon(.details, "账号详情", "info.circle")
             if row.deleted {
                 Spacer()
@@ -168,7 +180,7 @@ struct AgQuotaGrid: View {
                     } else { Image(systemName: "sparkles").foregroundStyle(.blue) }
                     Text(name).font(.caption.bold()).multilineTextAlignment(.center).lineLimit(2).help(name)
                 }.frame(width: 66)
-                let quotas = row.quotas.filter { $0.model == name }
+                let quotas = row.periods.filter { $0.model == name }
                 ForEach(Array(quotas.enumerated()), id: \.offset) { _, quota in
                     VStack(alignment: .leading, spacing: 4) {
                         HStack {
