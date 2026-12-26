@@ -80,6 +80,8 @@ jobs:
         run: |
           dotnet run --project windows/CodexAccountSwitcher.Checks -c Release -- guarded ./windows/artifacts/installer-runtime/SwitcherHost.exe
           if ($LASTEXITCODE -ne 0) { throw 'Guarded checks failed.' }
+          node windows/CodexAccountSwitcher.Checks/CodexTasks.test.mjs
+          if ($LASTEXITCODE -ne 0) { throw 'Codex desktop task checks failed.' }
       - name: Check local project and session restoration
         timeout-minutes: 5
         shell: pwsh

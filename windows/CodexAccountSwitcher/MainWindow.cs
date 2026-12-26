@@ -95,11 +95,13 @@ public sealed partial class MainWindow : Window
         WindowStyle = WindowStyle.SingleBorderWindow; ResizeMode = ResizeMode.CanResize; ShowInTaskbar = true;
         SetResourceReference(BackgroundProperty, "Surface"); WindowStartupLocation = WindowStartupLocation.CenterScreen;
         scroll.SetResourceReference(BackgroundProperty, "Surface");
-        switchProgress = new SwitchProgressPanel(() => { scroll.IsEnabled = true; Render(); }, decision => _ = client.CommandAsync(decision));
+        switchProgress = new SwitchProgressPanel(() => { scroll.IsEnabled = true; Render(); },
+            (decision, choiceId) => _ = client.CommandAsync(decision, language: choiceId));
         var workspace = new DockPanel();
         workspace.Children.Add(platformRail); workspace.Children.Add(scroll);
         surface.Children.Add(workspace); surface.Children.Add(updateOverlay); surface.Children.Add(switchProgress); Content = surface;
         if (client is ISwitchProgressSource progressSource) progressSource.SwitchProgressChanged += OnSwitchProgress;
+        if (client is GuardedAccountClient guarded) guarded.AutomaticSwitchRequested += OnAutomaticSwitch;
         AutomationProperties.SetName(updateOverlay, "更新遮罩");
         if (Application.Current is App application) application.UseThemeSettings(this.native);
         SizeChanged += (_, _) => {
@@ -127,6 +129,7 @@ public sealed partial class MainWindow : Window
             resetRotation?.Dispose();
             agCancellation?.Cancel();
             if (client is ISwitchProgressSource progressSource) progressSource.SwitchProgressChanged -= OnSwitchProgress;
+            if (client is GuardedAccountClient guarded) guarded.AutomaticSwitchRequested -= OnAutomaticSwitch;
         };
         Render();
     }
@@ -148,6 +151,16 @@ public sealed partial class MainWindow : Window
         var entering = destination == "antigravity" && page != destination;
         page = destination == "manage" ? "accounts" : destination; target = null; localError = null; Render();
         if (entering) _ = AgReload();
+    }
+    private void OnAutomaticSwitch(Guid accountID, string ticket)
+    {
+        if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(() => OnAutomaticSwitch(accountID, ticket)); return; }
+        if (closingForExit || !IsEnabled || IsBusy || State.IsAddingAccount || page != "accounts" ||
+            switchProgress.IsVisible || updateOverlay.IsVisible || OwnedWindows.Cast<Window>().Any(w => w.IsVisible)) return;
+        Show();
+        if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+        Activate();
+        _ = Run("switch", accountID, language: ticket);
     }
     private void OnSwitchProgress(SwitchProgress progress) {
         if (!switching) return;
@@ -855,6 +868,23 @@ public sealed partial class MainWindow : Window
             L("禁用仅停止定时刷新，不影响手动刷新。应用驻留托盘时仍会定时刷新，电脑需保持唤醒。自定义范围为 1–1440 分钟，点击保存，也可按 Enter 或移开焦点保存。",
                 "Disabling stops scheduled refreshes only; manual refresh remains available. Scheduled refreshes continue in the tray while the computer is awake. Custom: 1–1440 minutes; click Save, press Enter or move focus to save."), alignTop: true);
         var switchingOptions = Section(L("账号切换", "Account switching"));
+        Row(switchingOptions, "实时检测 Codex 任务", "\uE9D9",
+            Toggle("实时检测 Codex 任务", State.Settings.LiveTaskDetection, value => _ = Run("liveTaskDetection", value: value)),
+            "更改后请通过本工具重启 Codex。开启会为 Codex 打开仅本机可访问的调试端口。在任务运行时切号会倒计时 8 秒，可等待或取消。");
+        if (State.Settings.LiveTaskDetection)
+            Row(switchingOptions, "切号后自动续跑", "\uE768",
+                Toggle("切号后自动续跑", State.Settings.ResumeInterruptedTasks, value => _ = Run("resumeInterruptedTasks", value: value)),
+                "使用新账号，在本次切号中断的主会话中发送一次继续指令。跳过已结束、等待审批或等待输入的任务。");
+        if (State.Settings.ResumeInterruptedTasks)
+            Row(switchingOptions, "低额度时自动切号", "\uE8AB",
+                Toggle("低额度时自动切号", State.Settings.AutoSwitchLowQuota, value => _ = Run("autoSwitchLowQuota", value: value)),
+                "刷新全部账号后，任一窗口剩余额度达到阈值时，选择所有窗口都高于各自阈值的账号。仅在 Codex 已连接时生效。");
+        if (State.Settings.AutoSwitchLowQuota)
+            Row(switchingOptions, "自动切号规则", "\uE8CB", Button("配置规则", SwitchRulesDialog),
+                "分别设置短周期和每周额度阈值，按套餐、到期日、剩余额度或重置卡排序。");
+        if (State.Settings.LiveTaskDetection)
+            Row(switchingOptions, "原账号额度恢复后续跑", "\uE777", Button("选择会话", QuotaWatchDialog),
+                State.Settings.Recovery?.Status ?? "仅对当前账号指定的主会话生效。识别到任务因额度用尽而失败后，等待原账号恢复再继续。");
         Row(switchingOptions, L("自动修复项目和会话显示", "Repair project and session visibility"), "\uE8AB",
             Toggle("自动修复项目和会话显示", State.Settings.AutomaticSessionRepair, value => _ = Run("automaticSessionRepair", value: value)),
             L("切号和重启时检查本地项目分组和会话索引。关闭后保留原有显示数据。", "Check local projects and session indexes on switch and restart. Turn off to leave them unchanged."));

@@ -386,7 +386,7 @@ internal static class QuotaRefreshChecks
             OriginalBytes = File.ReadAllBytes(Saved(0)); Directory.CreateDirectory(Path.GetDirectoryName(ActiveCredential)!); File.WriteAllBytes(ActiveCredential, OriginalBytes);
             Runtime = new(AccountSnapshot.Empty with { Settings = new(AutoResetEnabled: autoResetEnabled, QuotaRefreshIntervalMinutes: 0),
                 Accounts = IDs.Select(id => new AccountRow(new(id, "Fixture", "quota@example.test"), "Q", null, null)).ToArray(), ActiveAccountID = IDs[0] });
-            Client = new(Path.Combine(root, "data"), Path.Combine(root, "active"), () => Runtime, Credits, ReadAsync, new Validator());
+            Client = new(Path.Combine(root, "data"), Path.Combine(root, "active"), () => Runtime, Credits, ReadAsync, new Validator(), desktop: new LiveTaskChecks.Offline());
         }
         public void ReplaceCredential(int index) => File.AppendAllText(Saved(index), "\n");
         private async Task<Usage> ReadAsync(LoginCredential credential, CancellationToken ct) {

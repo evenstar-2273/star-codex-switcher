@@ -9,6 +9,7 @@ namespace CodexAccountSwitcher.Core;
 internal sealed class AntigravityDesktopHost : IAgDesktopHost
 {
     private string installation = "";
+    public Task<Func<Task<bool>>?> CaptureReloadAsync(CancellationToken ct) => AntigravityServiceReload.Capture(installation, ct);
     private const string NotFound = "找不到 Antigravity 桌面版，请先安装 2.0 或更高版本。";
     private const string CloseFailed = "Antigravity 未正常退出，请保存工作并手动退出后重试。";
     private const string FileStorage = "AGY_CLI_FORCE_FILE_TOKEN_STORAGE";

@@ -18,6 +18,7 @@
     <Compile Include="../../windows/CodexAccountSwitcher.Checks/AccountExportChecks.cs" Link="Shared/AccountExportChecks.cs" />
     <Compile Include="../../windows/CodexAccountSwitcher.Checks/SubscriptionChecks.cs" Link="Shared/SubscriptionChecks.cs" />
     <Compile Include="../../windows/CodexAccountSwitcher.Checks/SwitchPresentationChecks.cs" Link="Shared/SwitchPresentationChecks.cs" />
+    <Compile Include="../../windows/CodexAccountSwitcher.Checks/LiveTaskChecks.cs" Link="Shared/LiveTaskChecks.cs" />
     <Compile Include="../../windows/CodexAccountSwitcher.Checks/ResetCreditsChecks.cs" Link="Shared/ResetCreditsChecks.cs" />
     <Compile Include="../../windows/CodexAccountSwitcher.Checks/GuardedChecks.cs" Link="Shared/GuardedChecks.cs" />
     <Compile Include="../../windows/CodexAccountSwitcher.Checks/NativeAuthorizationChecks.cs" Link="Shared/NativeAuthorizationChecks.cs" />

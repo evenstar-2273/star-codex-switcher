@@ -7,6 +7,7 @@ if (args.FirstOrDefault() == "app-server") {
 }
 
 if (args.FirstOrDefault() == "guarded") return await GuardedChecks.RunAsync(args.ElementAtOrDefault(1));
+if (args.FirstOrDefault() == "live-tasks") { await LiveTaskChecks.RunAsync(); return 0; }
 if (args.FirstOrDefault() == "antigravity") {
     await AntigravityManagerChecks.RunAsync();
     await AntigravityDesktopChecks.RunAsync();

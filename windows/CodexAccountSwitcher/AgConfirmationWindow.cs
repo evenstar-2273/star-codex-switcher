@@ -13,7 +13,8 @@ namespace CodexAccountSwitcher;
 /// <summary>Theme-aware confirmation shared by Antigravity account actions.</summary>
 public sealed class AgConfirmationWindow : Window
 {
-    public AgConfirmationWindow(Window owner, string title, string message, string action, string glyph, bool destructive = false)
+    public bool RestartSelected { get; private set; }
+    public AgConfirmationWindow(Window owner, string title, string message, string action, string glyph, bool destructive = false, string? restartAction = null)
     {
         Owner = owner;
         Title = title + " · Antigravity";
@@ -93,7 +94,12 @@ public sealed class AgConfirmationWindow : Window
         confirm.SetResourceReference(Control.BackgroundProperty, "Accent");
         confirm.SetResourceReference(Control.BorderBrushProperty, "Accent");
         confirm.SetResourceReference(Control.ForegroundProperty, "OnAccent");
-        actions.Children.Add(cancel); actions.Children.Add(confirm); Grid.SetRow(actions, 3); body.Children.Add(actions);
+        actions.Children.Add(cancel);
+        if (restartAction != null) {
+            var restart = Button(restartAction, () => { RestartSelected = true; DialogResult = true; });
+            restart.Margin = cancel.Margin; actions.Children.Add(restart);
+        }
+        actions.Children.Add(confirm); Grid.SetRow(actions, 3); body.Children.Add(actions);
         var surface = new Border { Child = body, CornerRadius = new CornerRadius(18), BorderThickness = new Thickness(1),
             Margin = new Thickness(10), Effect = new DropShadowEffect { BlurRadius = 16, ShadowDepth = 3, Opacity = .2 } };
         surface.SetResourceReference(Border.BackgroundProperty, "Surface");

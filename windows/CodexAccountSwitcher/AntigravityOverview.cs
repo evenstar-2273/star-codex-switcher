@@ -120,6 +120,7 @@ public sealed partial class MainWindow
         AgRender();
         if (action is "authorize" or "import" or "local") scroll.ScrollToTop();
         string? export = null;
+        AgAccount? retry = null;
         AntigravityManager? progressSource = null;
         void Report(string message)
         {
@@ -131,7 +132,7 @@ public sealed partial class MainWindow
             });
         }
         try {
-            if (action is "authorize" or "import" or "local" or "installCli") {
+            if (action is "authorize" or "authorizeSwitch" or "import" or "local" or "installCli") {
                 progressSource = AgManager;
                 progressSource.ProgressChanged += Report;
             }
@@ -144,7 +145,7 @@ public sealed partial class MainWindow
             AgApply(result);
         } catch (OperationCanceledException) when (cancel.IsCancellationRequested) {
             AgStatus(action switch {
-                "authorize" => "已取消授权。",
+                "authorize" or "authorizeSwitch" => "已取消授权。",
                 "installCli" => "已取消安装。",
                 _ => "已停止操作，已保存的账号仍会保留。"
             });
@@ -156,6 +157,8 @@ public sealed partial class MainWindow
                 try { AgApply(await AgManager.ExecuteAsync("list")); }
                 catch { /* Keep the previous snapshot if the store cannot be read. */ }
             } else agLoaded = false;
+            if (action == "switch" && ids is [var id] && ex is AgException { RequiresVerification: false })
+                retry = agAccounts.FirstOrDefault(a => a.Id == id && a.NeedsAuth && !a.RequiresVerification && a.DeletedAt == 0);
         } finally {
             if (progressSource != null) progressSource.ProgressChanged -= Report;
             agActive.Remove(completed); completed.TrySetResult();
@@ -172,6 +175,9 @@ public sealed partial class MainWindow
             if (pending.Length > 0) _ = AgRun("refresh", pending);
         }
         if (!closingForExit && export != null) AgExport(export);
+        if (retry != null && !closingForExit && page == "antigravity" && !agLifetime.IsCancellationRequested &&
+            AgConfirm("登录已失效", $"请在 Google 授权页选择 {AgEmail(retry)}。授权成功后将按原方式继续切换。", "重新授权并继续", "\uE8AB"))
+            await AgRun("authorizeSwitch", [retry.Id], text);
     }
 
     private void AgApply(AgResult result)
@@ -217,7 +223,7 @@ public sealed partial class MainWindow
         body.Children.Add(title);
         if (agOperation != null || (!agShowingAdd && agStatus != null)) {
             var note = Text(agProgress ?? (agOperation switch {
-                "authorize" => "正在准备 Google 授权…",
+                "authorize" or "authorizeSwitch" => "正在准备 Google 授权…",
                 "installCli" => "正在下载并校验官方 Antigravity CLI…",
                 "switch" => "正在核对账号并切换 Antigravity 桌面版…",
                 "list" => "正在读取账号…", "local" => "正在获取本地账号…", "import" => "正在验证并导入账号…",
@@ -231,7 +237,7 @@ public sealed partial class MainWindow
                 else { AgStatus(null); AgRender(); }
             }, agOperation == null);
             command.IsEnabled = agCancellation?.IsCancellationRequested != true;
-            var status = Box(agOperation is "authorize" or "import" or "local" or "installCli" or null ? Pair(note, command) : note, "SectionHeader");
+            var status = Box(agOperation is "authorize" or "authorizeSwitch" or "import" or "local" or "installCli" or null ? Pair(note, command) : note, "SectionHeader");
             status.Padding = new Thickness(12, 8, 8, 6); status.Margin = new Thickness(0, 0, 0, 12);
             body.Children.Add(status);
         }

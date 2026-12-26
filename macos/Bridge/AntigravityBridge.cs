@@ -49,13 +49,13 @@ internal sealed class AntigravityBridge
             "import" => ids.Length == 0 && !string.IsNullOrWhiteSpace(text),
             // In the shared service an empty selection means every account. The UI always sends explicit IDs.
             "refresh" => ids.Length > 0,
-            "switch" => ids.Length == 1,
+            "switch" or "authorizeSwitch" => ids.Length == 1 && text is null or "keep",
             "edit" => ids.Length > 0 && !string.IsNullOrWhiteSpace(text),
             "delete" or "restore" or "purge" or "export" => ids.Length > 0,
             _ => false
         };
         if (!valid || ids.Contains(Guid.Empty)) throw new InvalidDataException();
-        var cancellable = action is "authorize" or "import" or "local" or "installCli";
+        var cancellable = action is "authorize" or "authorizeSwitch" or "import" or "local" or "installCli";
         if (cancellable && cancellableOperation != null) throw new AgException("请等待当前操作完成。");
         using var source = cancellable ? CancellationTokenSource.CreateLinkedTokenSource(shutdown.Token) : null;
         if (source != null) cancellableOperation = source;

@@ -4,6 +4,8 @@
 
 默认桌面客户端配置、权限范围、离线授权参数以及提前 15 分钟续期的行为参考 [Cockpit Tools v1.6.2](https://github.com/jlcodes99/cockpit-tools/tree/v1.6.2)，作者为 jlcodes99 与该项目贡献者。相关来源包括 [oauth.rs](https://github.com/jlcodes99/cockpit-tools/blob/v1.6.2/src-tauri/src/modules/oauth.rs) 和 [oauth_server.rs](https://github.com/jlcodes99/cockpit-tools/blob/v1.6.2/src-tauri/src/modules/oauth_server.rs)。本项目将流程适配为 Windows 与 Mac 共用的 C# 实现，复用现有本机回调监听和中文页面。
 
+1.0.27 的保留窗口与授权恢复流程参考 jlcodes99 和贡献者的 [Cockpit Tools v1.6.9 桌面后台重载](https://github.com/jlcodes99/cockpit-tools/blob/v1.6.9/src-tauri/src/modules/antigravity_service_reload.rs) 和 [授权恢复弹窗](https://github.com/jlcodes99/cockpit-tools/blob/v1.6.9/src/components/antigravity/AntigravityRecoveryDialog.tsx)。Codex 相关实现参考同版本的 [本地侧栏](https://github.com/jlcodes99/cockpit-tools/blob/v1.6.9/src-tauri/src/modules/ssh_server_sidebar.rs)、[切号顺序](https://github.com/jlcodes99/cockpit-tools/blob/v1.6.9/src-tauri/src/modules/codex_switch_order.rs) 与 [会话续跑](https://github.com/jlcodes99/cockpit-tools/blob/v1.6.9/src-tauri/src/modules/codex_app_enhancements/session_resume.js)。本项目适配到原生 Windows 和 Mac 界面、共享的账号服务和本机任务检测通道。
+
 上游声明采用 [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/deed.zh-hans)。从上游沿用和适配的内容遵循该许可，保留署名、非商业用途及相同方式共享要求。上游作者和 Google 均未为本项目背书。
 
 原有本地记录和 Cockpit 导入数据可能不携带客户端标识，使用兼容默认值续期。显式携带不同客户端标识时会要求重新授权。桌面客户端配置与用户账号令牌分别处理，日志和界面不显示令牌或授权码。

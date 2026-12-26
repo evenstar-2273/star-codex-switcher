@@ -15,13 +15,15 @@ public sealed class SwitchProgressPanel : Grid
     private readonly Button close, wait, immediate;
     private readonly WrapPanel choices;
     private readonly TextBlock stages;
+    private string? choiceId;
+    private bool restarting;
     private bool cancelled;
     private bool running;
     private string? notice;
     private readonly DispatcherTimer autoClose = new() { Interval = TimeSpan.FromSeconds(2.5) };
     private readonly Action dismissed;
     public bool Running => running;
-    public SwitchProgressPanel(Action dismissed, Action<string>? decide = null)
+    public SwitchProgressPanel(Action dismissed, Action<string, string?>? decide = null)
     {
         this.dismissed = dismissed;
         autoClose.Tick += (_, _) => Dismiss();
@@ -46,7 +48,7 @@ public sealed class SwitchProgressPanel : Grid
         Button Choice(string text, string decision) {
             var button = new Button { Content = text, Padding = new Thickness(14, 9, 14, 9), Margin = new Thickness(6, 4, 0, 0) };
             button.SetResourceReference(StyleProperty, "ActionButton");
-            button.Click += (_, _) => { choices.IsEnabled = false; decide?.Invoke(decision); };
+            button.Click += (_, _) => { choices.IsEnabled = false; decide?.Invoke(decision, choiceId); };
             choices.Children.Add(button);
             return button;
         }
@@ -67,6 +69,8 @@ public sealed class SwitchProgressPanel : Grid
     public void Begin(bool restart, bool repair = true)
     {
         cancelled = false;
+        restarting = restart;
+        choiceId = null;
         stages.Text = repair ? "检查任务 → 验证账号 → 关闭 Codex → 恢复项目 → 修复会话 → 启动" : "检查任务 → 验证账号 → 关闭 Codex → 启动";
         immediate.Content = restart ? "立即重启" : "立即切换";
         wait.Content = restart ? "等待任务完成后重启" : "等待任务完成后切换";
@@ -82,14 +86,20 @@ public sealed class SwitchProgressPanel : Grid
         if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(new Action(() => Report(value))); return; }
         if (!running) return;
         cancelled = value.Activity == "cancelled";
-        var asking = value.Activity is "prompt" or "waiting";
+        var asking = value.Activity is "prompt" or "waiting" or "countdown";
+        var countdown = value.Activity == "countdown" && value.Seconds is > 0 and <= 8;
+        choiceId = value.ChoiceId;
+        title.Text = countdown ? "切号倒计时" : restarting ? "正在重启 Codex" : "正在切换账号";
         choices.Visibility = asking ? Visibility.Visible : Visibility.Collapsed;
         choices.IsEnabled = asking;
+        wait.Content = value.Disconnected ? "等待 Codex 退出" : restarting ? "等待任务完成后重启" : "等待任务完成后切换";
         wait.Visibility = value.Activity == "waiting" ? Visibility.Collapsed : Visibility.Visible;
-        status.Text = asking ? "立即继续可能中断任务。等待期间可随时取消，任务不会自动重发。" : "请等待操作完成。";
+        status.Text = value.Hint ?? (asking ? "立即继续可能中断任务。等待期间可随时取消。" : "请等待操作完成。");
         status.SetResourceReference(TextBlock.ForegroundProperty, asking ? "Warning" : "Muted");
         if (value.Notice != null) notice = value.Notice;
-        progress.IsIndeterminate = false; progress.Value = value.Percent; detail.Text = value.Message;
+        progress.IsIndeterminate = false;
+        progress.Value = countdown ? value.Seconds!.Value * 12.5 : value.Percent;
+        detail.Text = value.Message;
     }
     public void Finish(string? error)
     {

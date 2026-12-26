@@ -1,5 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <ItemGroup>
+    <EmbeddedResource Include="CodexTasks.js" LogicalName="Star.CodexTasks.js" />
     <EmbeddedResource Include="../../.secrets/antigravity-oauth.json" LogicalName="StarCodexSwitcher.AntigravityOAuth.json" />
   </ItemGroup>
   <Target Name="RequireAntigravityOAuthConfiguration" BeforeTargets="PrepareForBuild">

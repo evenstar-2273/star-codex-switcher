@@ -141,8 +141,8 @@ public sealed class AntigravityManager
                     (ids.Length == 0 || ids.Contains(e.Account.Id))).Select(e => e.Account.Id).ToArray());
                 await RefreshAll(selected, ct);
                 return Result();
-            case "switch" when ids.Length == 1:
-                return await Switch(ids[0], ct);
+            case "switch" or "authorizeSwitch" when ids.Length == 1 && text is null or "keep":
+                return await Switch(ids[0], text == "keep", action == "authorizeSwitch", ct);
             case "export" when ids.Length > 0:
                 return Result(content: Store(list => AntigravityExchange.Export(ids.Select(id => {
                     var item = Active(list, id);
@@ -318,17 +318,26 @@ public sealed class AntigravityManager
         }, true);
     }
 
-    private async Task<AgResult> Switch(Guid id, CancellationToken ct)
+    private async Task<AgResult> Switch(Guid id, bool keep, bool authorize, CancellationToken ct)
     {
         if (!await switching.WaitAsync(0, ct)) throw new AgException("正在切换 Antigravity，请稍候。");
         var gate = requests.GetOrAdd(id, _ => new(1, 1));
         try {
+            if (authorize) {
+                var prior = Store(items => Active(items, id));
+                if (prior.Account.RequiresVerification) throw new AgException("请先完成网页验证并刷新额度。");
+                var result = await Add("authorize", [id], null, ct);
+                ct.ThrowIfCancellationRequested();
+                if (result.RefreshIds is not [var saved] || saved != id)
+                    return result with { Message = "登录已更新，请先完成网页验证，尚未切换账号。" };
+                ReportProgress("授权完成，正在继续切换 Antigravity…");
+            }
             await gate.WaitAsync(ct);
             try {
                 var start = Store(items => {
                     var entry = Active(items, id);
                     if (entry.Account.RequiresVerification) throw new AgException("请先完成网页验证并刷新额度。");
-                    if (entry.Account.NeedsAuth || entry.Login.RefreshToken.Length == 0) throw new AgException("请先重新授权。");
+                    if (entry.Account.NeedsAuth || entry.Login.RefreshToken.Length == 0) throw new AgException("请先重新授权。", true);
                     switchingId = id;
                     return entry;
                 });
@@ -338,7 +347,11 @@ public sealed class AntigravityManager
                 catch (AgException ex) { RecordError(start, ex); throw; }
                 Update(start, login, a => a);
                 string? warning = null;
-                try { await desktop.SwitchAsync(login, ct); }
+                try {
+                    ct.ThrowIfCancellationRequested();
+                    if (keep) await desktop.SwitchKeepingWindowsAsync(login, ct);
+                    else await desktop.SwitchAsync(login, ct);
+                }
                 catch (AgException ex) when (ex.Updated == login) { warning = ex.Message; }
                 Store(items => {
                     var current = Active(items, id);
@@ -350,7 +363,7 @@ public sealed class AntigravityManager
                 }, true);
                 return Result(warning ?? (desktop is AntigravityDesktop { FileLoginOnly: true }
                     ? "已用独立登录启动。下次请从切换器打开 Antigravity，直接打开可能使用原账号。"
-                    : "已切换 Antigravity 账号。"));
+                    : "已切换 Antigravity 账号。")) with { RefreshIds = authorize ? [id] : null };
             } finally { lock (storage) switchingId = null; gate.Release(); }
         } finally { switching.Release(); }
     }

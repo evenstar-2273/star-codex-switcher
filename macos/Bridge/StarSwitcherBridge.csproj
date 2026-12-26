@@ -1,6 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <Import Project="../../windows/Directory.Build.props" />
   <ItemGroup>
+    <EmbeddedResource Include="../../windows/CodexAccountSwitcher.Core/CodexTasks.js" LogicalName="Star.CodexTasks.js" />
     <EmbeddedResource Include="../../.secrets/antigravity-oauth.json" LogicalName="StarCodexSwitcher.AntigravityOAuth.json" />
   </ItemGroup>
   <Target Name="RequireAntigravityOAuthConfiguration" BeforeTargets="PrepareForBuild">

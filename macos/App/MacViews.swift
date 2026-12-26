@@ -93,17 +93,18 @@ private struct CodexDialogs: ViewModifier {
         }
         .sheet(isPresented: Binding(get: { model.progress != nil }, set: { if !$0 && model.progress?.percent == 100 { model.progress = nil } })) {
             if let progress = model.progress { VStack(alignment: .leading, spacing: 22) {
-                Text(progress.percent == 100 ? "操作完成" : "正在切换账号").font(.title.bold())
-                Text(progress.message); ProgressView(value: Double(progress.percent), total: 100)
+                Text(progress.percent == 100 ? "操作完成" : progress.activity == "countdown" ? "切号倒计时" : "正在切换账号").font(.title.bold())
+                Text(progress.message)
+                ProgressView(value: progress.seconds.map { Double($0) * 12.5 } ?? Double(progress.percent), total: 100)
                 Text(model.state.settings.automaticSessionRepair ? "检查任务 → 验证账号 → 关闭 Codex → 恢复项目 → 修复会话 → 启动" : "检查任务 → 验证账号 → 关闭 Codex → 启动").font(.caption).foregroundStyle(.secondary)
-                if progress.activity == "prompt" || progress.activity == "waiting" {
-                    Text("立即继续可能中断任务。等待期间可随时取消，任务不会自动重发。").foregroundStyle(.orange)
+                if progress.activity == "prompt" || progress.activity == "waiting" || progress.activity == "countdown" {
+                    Text(progress.hint ?? "立即继续可能中断任务。等待期间可随时取消。").foregroundStyle(.orange)
                     HStack {
-                        Button("取消") { model.run("switchCancel") }
+                        Button("取消") { model.run("switchCancel", text: progress.choiceId) }
                         Spacer()
-                        Button("立即继续") { model.run("switchNow") }
-                        if progress.activity == "prompt" {
-                            Button("等待任务完成后继续") { model.run("switchWait") }.buttonStyle(.borderedProminent)
+                        Button("立即继续") { model.run("switchNow", text: progress.choiceId) }
+                        if progress.activity != "waiting" {
+                            Button(progress.disconnected == true ? "等待 Codex 退出" : "等待任务完成后继续") { model.run("switchWait", text: progress.choiceId) }.buttonStyle(.borderedProminent)
                         }
                     }
                 }

@@ -16,6 +16,7 @@ public sealed class GuardedSwitch(string targetHome, string activeHome, ILoginVa
     private SessionVisibilityRepair? repair;
     public bool CloseAttempted { get; private set; }
     public bool OpenSucceeded { get; private set; }
+    internal (string Account, string Email)? LaunchedLogin { get; private set; }
 
     public async Task CloseAsync(CancellationToken cancellationToken)
     {
@@ -66,6 +67,7 @@ public sealed class GuardedSwitch(string targetHome, string activeHome, ILoginVa
         progress?.Invoke(new(88, "正在启动 Codex…"));
         await desktop.OpenAsync(cancellationToken);
         OpenSucceeded = true;
+        LaunchedLogin = (active.AccountID, active.Email);
         progress?.Invoke(new(100, "账号切换完成，Codex 已启动。", repair?.ProjectNotice ?? (automaticSessionRepair ? null : SessionVisibilityRepair.DisabledNotice)));
     }
 

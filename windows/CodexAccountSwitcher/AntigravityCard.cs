@@ -277,7 +277,7 @@ public sealed partial class MainWindow
         if (agMode == 2) actions.Children.Add(note);
         actions.Children.Add(AgButton("账号分组", "\uE8B7", () => AgEdit(ids, "group"), true));
         var launch = AgButton(a.Current ? "重启 Antigravity" : "切换账号", a.Current ? "\uE777" : "\uE768", () => AgSwitch(a), true);
-        launch.IsEnabled &= !a.NeedsAuth && !a.RequiresVerification;
+        launch.IsEnabled &= !a.RequiresVerification;
         launch.SetResourceReference(Control.ForegroundProperty, "AccentInk");
         actions.Children.Add(launch);
         var refresh = AgButton("刷新此账号", "\uE72C", () => _ = AgRun("refresh", ids), true);

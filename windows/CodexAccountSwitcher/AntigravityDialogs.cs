@@ -29,13 +29,13 @@ public sealed partial class MainWindow
         AgRender();
     }
 
-    private Window AgDialog(string title, out StackPanel panel)
+    private Window AgDialog(string title, out StackPanel panel, string platform = "Antigravity")
     {
         panel = new StackPanel { Margin = new Thickness(24, 22, 24, 20) };
         var heading = Text(title, 22, bold: true); heading.Margin = new Thickness(0, 0, 0, 18);
         panel.Children.Add(heading);
         var window = new Window {
-            Title = title + " · Antigravity", Icon = BitmapFrame.Create(App.IconUri),
+            Title = title + " · " + platform, Icon = BitmapFrame.Create(App.IconUri),
             Width = Math.Min(560, SystemParameters.WorkArea.Width - 24), SizeToContent = SizeToContent.Height,
             MaxHeight = Math.Min(760, SystemParameters.WorkArea.Height - 32), Owner = this, ShowInTaskbar = false,
             ResizeMode = ResizeMode.NoResize, WindowStartupLocation = WindowStartupLocation.CenterOwner,
@@ -203,9 +203,16 @@ public sealed partial class MainWindow
 
     private void AgSwitch(AgAccount a)
     {
+        if (a.RequiresVerification) return;
         var action = a.Current ? "重启 Antigravity" : "切换账号";
-        if (AgConfirm(action, $"将退出并重新打开 Antigravity 桌面版，使用 {AgEmail(a)} 登录。请先保存工作。\n\n继续操作吗？",
-            action, a.Current ? "\uE777" : "\uE8AB")) _ = AgRun("switch", [a.Id]);
+        var login = a.NeedsAuth ? "将打开 Google 授权，选择同一邮箱后自动继续。\n\n" : "";
+        var message = a.Current ? "将退出并重新打开 Antigravity，请先保存工作。" :
+            "保留窗口只重载后台服务。若桌面版未运行，将自动启动。选择重启切换前请先保存工作。";
+        var dialog = new AgConfirmationWindow(this, a.NeedsAuth ? "重新授权并继续" : action,
+            $"{AgEmail(a)}\n\n{login}{message}", a.Current ? "确认重启" : "保留窗口切换",
+            a.Current ? "\uE777" : "\uE8AB", restartAction: a.Current ? null : "重启切换");
+        if (dialog.ShowDialog() == true)
+            _ = AgRun(a.NeedsAuth ? "authorizeSwitch" : "switch", [a.Id], a.Current || dialog.RestartSelected ? null : "keep");
     }
 
     private void AgRemove(Guid[] ids)

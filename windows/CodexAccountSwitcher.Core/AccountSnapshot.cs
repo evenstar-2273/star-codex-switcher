@@ -28,7 +28,9 @@ public sealed record AccountRow(Profile Profile, string Initials, Usage? Usage, 
     string SubscriptionStatus = "unverified", string? SubscriptionError = null);
 public sealed record Preferences(string Language = "system", bool ShowsMenuBarPercentage = true, bool ShowsFiveHourUsage = false,
     string StatusBarUsageWindow = "fiveHour", bool AutoResetEnabled = false, int QuotaRefreshIntervalMinutes = 5,
-    bool AutomaticSessionRepair = true);
+    bool AutomaticSessionRepair = true, bool LiveTaskDetection = false, bool ResumeInterruptedTasks = false,
+    bool AutoSwitchLowQuota = false, SwitchPolicy? SwitchPolicy = null, RecoverySelection? Recovery = null, Guid[]? LiveThreads = null);
+public sealed record RecoverySelection(Guid Account, Guid Thread, string Prompt, string Status);
 public sealed record AccountSnapshot(AccountRow[] Accounts, Guid? ActiveAccountID, Preferences Settings,
     bool IsMutating, bool IsAddingAccount, bool ActiveIdentityConfirmed, string? Error, Dictionary<string, string> Strings,
     long UsageRefreshRevision = 0)

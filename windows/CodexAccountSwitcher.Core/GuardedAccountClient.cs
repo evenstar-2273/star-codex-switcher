@@ -7,7 +7,7 @@ public interface IResetCardClient
     Task ResetCardAsync(Guid accountId, string cardId);
 }
 
-public sealed class GuardedAccountClient : IAccountClient, IResetCardClient, IAccountImporter, IAccountExporter, IAsyncDisposable, IDesktopOperations, ISwitchProgressSource
+public sealed partial class GuardedAccountClient : IAccountClient, IResetCardClient, IAccountImporter, IAccountExporter, IAsyncDisposable, IDesktopOperations, ISwitchProgressSource
 {
     private readonly string dataPath, activeHome;
     private readonly Func<IAccountRuntime> runtimeFactory;
@@ -18,7 +18,7 @@ public sealed class GuardedAccountClient : IAccountClient, IResetCardClient, IAc
     private readonly bool ownsSubscriptionReader;
     private AccountSnapshot pausedState = AccountSnapshot.Empty;
     private bool initialized;
-    private readonly IDesktopOperations desktop;
+    private readonly CodexTaskChannel desktop;
     private readonly ILoginValidator validator;
     private readonly SemaphoreSlim commands = new(1);
     private readonly object commandStateLock = new();
@@ -28,8 +28,13 @@ public sealed class GuardedAccountClient : IAccountClient, IResetCardClient, IAc
     private IAccountRuntime? core;
     private GuardedSwitch? transaction;
     private SwitchTaskGuard? taskGuard;
+    public event Action<Guid, string>? AutomaticSwitchRequested;
+    private QuotaSwitch? proposedSwitch;
+    private Guid? cancelledSource;
+    private int checkingQuotaSwitch;
     private bool automaticSessionRepair = true;
     private string RepairPreference => Path.Combine(dataPath, "automatic-session-repair.json");
+    private string TaskPreference => Path.Combine(dataPath, "codex-live-tasks.json");
     private bool busy;
     private int foregroundWaiting;
     private volatile bool cancellingLogin;
@@ -61,7 +66,10 @@ public sealed class GuardedAccountClient : IAccountClient, IResetCardClient, IAc
         get {
             var state = initialized && core != null ? core.State : pausedState;
             return state with {
-                Settings = state.Settings with { AutomaticSessionRepair = automaticSessionRepair },
+                Settings = state.Settings with { AutomaticSessionRepair = automaticSessionRepair,
+                    LiveTaskDetection = desktop.Options.Enabled, ResumeInterruptedTasks = desktop.Options.Resume,
+                    AutoSwitchLowQuota = desktop.Options.AutoSwitch, SwitchPolicy = switchConfig.Policy,
+                    Recovery = CurrentRecovery(state.ActiveAccountID), LiveThreads = liveThreads },
                 IsMutating = busy || Volatile.Read(ref foregroundWaiting) != 0 || cancellingLogin || state.IsMutating, Error = error ?? state.Error,
                 IsAddingAccount = state.IsAddingAccount || activeCommand == "add",
                 Accounts = state.Accounts.Select(row => {
@@ -124,13 +132,55 @@ public sealed class GuardedAccountClient : IAccountClient, IResetCardClient, IAc
         } finally { if (!handedOff) CompleteAutomaticCommand(completion); }
     }
     private async Task ReadAutomaticUsageAsync(Guid[] ids, long revision, int generation, TaskCompletionSource completion, CancellationToken ct, bool initialFastRead) {
+        var started = DateTimeOffset.UtcNow;
         try {
             await Task.WhenAll(ids.Select(id => ReadRevisionAsync(id, revision, generation, initialFastRead: initialFastRead, quiet: true, cancellation: ct)));
         }
         finally {
             CompleteAutomaticCommand(completion);
-            if (!usageLifetime.IsCancellationRequested) context.Post(_ => Notify(), null);
+            if (!usageLifetime.IsCancellationRequested) context.Post(state => {
+                Notify();
+                if (!ct.IsCancellationRequested) { _ = OfferQuotaSwitchAsync(started, generation); ScheduleRecovery(); }
+            }, null);
         }
+    }
+    private async Task OfferQuotaSwitchAsync(DateTimeOffset started, int generation)
+    {
+        if (!desktop.Options.AutoSwitch || AutomaticSwitchRequested == null || stopping || busy ||
+            generation != Volatile.Read(ref usageGeneration) || Interlocked.Exchange(ref checkingQuotaSwitch, 1) != 0) return;
+        try {
+            Usage? Fresh(Guid id) => directUsage.TryGetValue(id, out var entry) && entry.At >= started &&
+                entry.Error == null && !resetNeedsRefresh.ContainsKey(id) ? entry.Usage : null;
+            var state = State;
+            if (cancelledSource.HasValue && (cancelledSource != state.ActiveAccountID ||
+                QuotaSwitch.Margin(cancelledSource.Value, Fresh(cancelledSource.Value), DateTimeOffset.UtcNow, switchConfig.Policy) > 0))
+                cancelledSource = null;
+            if (cancelledSource.HasValue || QuotaSwitch.Select(state, Fresh, DateTimeOffset.UtcNow, switchConfig.LastUsed) is not { } plan) return;
+            var tasks = await desktop.SnapshotAsync(usageLifetime.Token, requireConnected: true);
+            if (tasks == null || tasks.Any(t => t.Waiting) || stopping || busy ||
+                generation != Volatile.Read(ref usageGeneration) || !desktop.Options.AutoSwitch || state.Settings.SwitchPolicy != switchConfig.Policy || State.ActiveAccountID != plan.From) return;
+            proposedSwitch = plan;
+            AutomaticSwitchRequested?.Invoke(plan.To, plan.Ticket);
+        } catch (Exception) { /* A failed background probe must leave the active login unchanged. */ }
+        finally { Volatile.Write(ref checkingQuotaSwitch, 0); }
+    }
+
+    private async Task ValidateQuotaSwitchAsync(QuotaSwitch plan, CancellationToken ct)
+    {
+        const string changed = "账号或额度状态发生变化，已停止自动切换。";
+        if (!desktop.Options.AutoSwitch || core?.State.ActiveAccountID != plan.From) throw new IOException(changed);
+        var from = LoginCredential.Read(CredentialPath(plan.From));
+        var to = LoginCredential.Read(CredentialPath(plan.To));
+        var live = LoginCredential.Read(Path.Combine(activeHome, "auth.json"));
+        if (!CredentialRefreshPolicy.SameIdentity(live, from) ||
+            !string.Equals(live.Email, from.Email, StringComparison.OrdinalIgnoreCase) ||
+            CredentialRefreshPolicy.SameIdentity(live, to)) throw new IOException(changed);
+        // The user may have waited for a long-running task. Check both
+        // accounts again before asking Desktop for the final live snapshot.
+        var values = await Task.WhenAll(usageReader(from, ct), usageReader(to, ct));
+        var now = DateTimeOffset.UtcNow;
+        if (QuotaSwitch.Margin(plan.From, values[0], now, switchConfig.Policy) is not <= 0 ||
+            QuotaSwitch.Margin(plan.To, values[1], now, switchConfig.Policy) is not > 0) throw new IOException(changed);
     }
     private void CompleteAutomaticCommand(TaskCompletionSource completion) {
         lock (commandStateLock) { automaticUsageCancellation?.Dispose(); automaticUsageCancellation = null; activeCommand = null; commands.Release(); }
@@ -293,7 +343,17 @@ public sealed class GuardedAccountClient : IAccountClient, IResetCardClient, IAc
             automaticSessionRepair = false;
             error = "无法读取自动修复设置，已暂时关闭修复。请在设置中重新选择。";
         }
-        this.desktop = desktop ?? new DesktopController(ct => DesktopController.DiscoverAsync(null, ct));
+        this.desktop = new(desktop ?? new DesktopController(ct => DesktopController.DiscoverAsync(null, ct)), this.dataPath);
+        try {
+            SecureFiles.RejectLinks(TaskPreference);
+            var saved = System.Text.Json.JsonSerializer.Deserialize<LiveTaskOptions>(File.ReadAllBytes(TaskPreference));
+            if (saved is { Enabled: true }) this.desktop.Options = saved with { AutoSwitch = saved.Resume && saved.AutoSwitch };
+        } catch (FileNotFoundException) { }
+        catch (DirectoryNotFoundException) { }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException) {
+            error = "无法读取任务设置，实时检测和自动续跑已关闭。请在设置中重新选择。";
+        }
+        ReadSwitchConfig();
         this.validator = validator ?? new OnlineLoginValidator();
         directUsageEnabled = validator == null || resetCredits != null || usageReader != null || subscriptionReader != null;
         this.resetCredits = resetCredits ?? new OfficialResetCredits(dataPath: this.dataPath); ownsResetCredits = resetCredits == null;
@@ -320,7 +380,7 @@ public sealed class GuardedAccountClient : IAccountClient, IResetCardClient, IAc
         var runtime = runtimeFactory();
         usageRevisions.Clear(); initialCycleMayReset = false;
         core = runtime; initialized = false; runtime.Changed += Notify;
-        try { await runtime.InitializeAsync(); initialized = true; Notify(); }
+        try { await runtime.InitializeAsync(); initialized = true; Notify(); ScheduleRecovery(); }
         catch { runtime.Changed -= Notify; await runtime.DisposeAsync(); if (core == runtime) core = null; throw; }
     }
 
@@ -427,20 +487,26 @@ public sealed class GuardedAccountClient : IAccountClient, IResetCardClient, IAc
     private async Task ExecuteAsync(string command, Guid? accountID, bool? value, string? language, string? selectedCardId)
     {
         if (command is "switchWait" or "switchNow" or "switchCancel") {
-            taskGuard?.Decide(command);
+            taskGuard?.Decide(command, language);
             return;
         }
         var intervalSetting = command == "quotaRefreshInterval";
         if (intervalSetting && (!int.TryParse(language, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var minutes) || minutes is < 0 or > 1440))
             throw new IOException("刷新间隔须为 1–1440 的整数分钟；禁用请选择禁用选项。");
         if (directUsageEnabled && command is "refresh" or "refreshQuiet") {
-            await RefreshAccountsAsync(accountID, command == "refreshQuiet"); return;
+            var start = DateTimeOffset.UtcNow;
+            var generation = Volatile.Read(ref usageGeneration);
+            await RefreshAccountsAsync(accountID, command == "refreshQuiet");
+            if (accountID == null) _ = OfferQuotaSwitchAsync(start, generation);
+            if (accountID == null || accountID == State.ActiveAccountID) ScheduleRecovery();
+            return;
         }
         // Cancellation must reach the login even when its start acknowledgement
         // or another ordinary command is still waiting on the shared transport.
         if (command == "cancelAdd") { await CancelAddingAccountAsync(); return; }
         if (cancellingLogin || !await EnterCommandsAsync(command)) {
-            if (command == "automaticSessionRepair") throw new IOException("当前操作完成后才能更改会话修复设置。");
+            if (command is "switchPolicy" or "quotaRecovery" or "liveThreads" or "automaticSessionRepair" or "liveTaskDetection" or "resumeInterruptedTasks" or "autoSwitchLowQuota")
+                throw new IOException("当前操作完成后才能更改切号设置。");
             if (intervalSetting) throw new IOException("请等待当前账号操作完成后再保存刷新间隔。");
             return;
         }
@@ -454,6 +520,23 @@ public sealed class GuardedAccountClient : IAccountClient, IResetCardClient, IAc
             if (command == "remove" && !core.State.Accounts.Any(row => row.Profile.Id == accountID)) return;
             if (command == "add") Notify();
             if (command == "dismissError") error = null;
+            if (command is "switchPolicy" or "quotaRecovery" or "liveThreads") {
+                await ConfigureSwitchAsync(command, accountID, language);
+                return;
+            }
+            if (command is "liveTaskDetection" or "resumeInterruptedTasks" or "autoSwitchLowQuota" && value is bool on) {
+                var previous = desktop.Options;
+                var updated = command switch {
+                    "liveTaskDetection" => previous with { Enabled = on, Resume = on && previous.Resume, AutoSwitch = on && previous.AutoSwitch },
+                    "resumeInterruptedTasks" => previous with { Resume = previous.Enabled && on, AutoSwitch = on && previous.AutoSwitch },
+                    _ => previous with { AutoSwitch = previous.Enabled && previous.Resume && on }
+                };
+                SecureFiles.AtomicWrite(TaskPreference, System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(updated));
+                desktop.Options = updated;
+                if (!updated.Enabled) { liveThreads = []; ClearRecoveries(); }
+                proposedSwitch = null; cancelledSource = null;
+                return;
+            }
             if (command == "automaticSessionRepair" && value is bool enabled) {
                 SecureFiles.AtomicWrite(RepairPreference, System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(enabled));
                 automaticSessionRepair = enabled;
@@ -466,16 +549,30 @@ public sealed class GuardedAccountClient : IAccountClient, IResetCardClient, IAc
                     !core.State.Accounts.Any(a => a.Profile.Id == accountID) ||
                     command == "restart" && accountID != State.ActiveAccountID) return;
                 busy = true; error = null; Notify();
-                taskGuard = new SwitchTaskGuard(activeHome);
+                var automatic = command == "switch" && language?.StartsWith("quota-", StringComparison.Ordinal) == true;
+                var plan = automatic ? proposedSwitch : null;
+                proposedSwitch = null;
+                if (automatic && (plan == null || !desktop.Options.AutoSwitch || plan.To != accountID ||
+                    plan.From != State.ActiveAccountID || plan.Ticket != language || DateTimeOffset.UtcNow - plan.At > TimeSpan.FromSeconds(30))) {
+                    ReportSwitch(new(0, "已跳过过期的切号请求。", Activity: "cancelled"));
+                    return;
+                }
+                var targetName = automatic ? State.Accounts.Single(row => row.Profile.Id == accountID).Profile.DisplayName : null;
+                taskGuard = new SwitchTaskGuard(desktop, desktop.Options, automaticTarget: targetName);
                 var decision = await taskGuard.ConfirmAsync(SwitchProgressChanged, command == "restart", usageLifetime.Token);
-                if (decision == "switchCancel") return;
-                if (decision == "idle") checkBeforeClose = taskGuard.CheckAgainAsync;
+                if (decision == "switchCancel" && plan != null) cancelledSource = plan.From;
+                if (decision is "switchCancel" or "deferred") return;
+                checkBeforeClose = async ct => {
+                    if (plan != null) await ValidateQuotaSwitchAsync(plan, ct);
+                    await taskGuard.CheckAgainAsync(ct);
+                };
             }
             if (command == "restart") {
                 if (accountID == null || accountID != State.ActiveAccountID || core.State.IsMutating || core.State.IsAddingAccount) return;
                 if (QuotaReadException.IsAuthenticationFailure(State.Accounts.FirstOrDefault(row => row.Profile.Id == accountID)?.UsageError))
                     throw new IOException("该账号登录已失效，请先重新授权。");
                 busy = true; error = null; AdvanceUsageGeneration(); Notify();
+                await checkBeforeClose!(usageLifetime.Token);
                 ReportSwitch(new(30, "正在关闭 Codex 并等待退出…"));
                 await desktop.CloseAsync(usageLifetime.Token);
                 if (!automaticSessionRepair) {
@@ -498,7 +595,9 @@ public sealed class GuardedAccountClient : IAccountClient, IResetCardClient, IAc
                 if (command == "refresh") foreach (var entry in directUsage.Where(x => x.Value.Usage == null).ToArray()) directUsage.TryRemove(entry.Key, out _);
                 try { await core.CommandAsync(command, accountID, value, language); }
                 catch when (command == "add" && cancellingLogin) { return; }
-                if (command == "remove" && accountID is { } removed) { AdvanceUsageGeneration(); directUsage.TryRemove(removed, out _); usageRevisions.TryRemove(removed, out _); planHints.TryRemove(removed, out _); credentialFingerprints.TryRemove(removed, out _); resetNeedsRefresh.TryRemove(removed, out _); subscriptions.TryRemove(removed, out _); }
+                if (command == "remove" && accountID is { } removed) {
+                    if (!core.State.Accounts.Any(r => r.Profile.Id == removed)) UpdateSwitchHistory(removed, remove:true);
+                    AdvanceUsageGeneration(); directUsage.TryRemove(removed, out _); usageRevisions.TryRemove(removed, out _); planHints.TryRemove(removed, out _); credentialFingerprints.TryRemove(removed, out _); resetNeedsRefresh.TryRemove(removed, out _); subscriptions.TryRemove(removed, out _); }
                 return;
             }
             if (accountID == null || core.State.IsMutating || core.State.IsAddingAccount) return;
@@ -511,7 +610,9 @@ public sealed class GuardedAccountClient : IAccountClient, IResetCardClient, IAc
             // screen. Keep it until fresh results arrive after the handoff.
             busy = true; error = null; AdvanceUsageGeneration(); usageRevisions.Clear(); Notify();
             await core.CommandAsync("dismissError");
-            transaction = new GuardedSwitch(Path.Combine(dataPath, "accounts", accountID.Value.ToString().ToUpperInvariant()), activeHome, validator, desktop, ReportSwitch, automaticSessionRepair, checkBeforeClose);
+            SwitchProgress? completed = null;
+            transaction = new GuardedSwitch(Path.Combine(dataPath, "accounts", accountID.Value.ToString().ToUpperInvariant()), activeHome, validator, desktop,
+                p => { if (p.Percent == 100) completed = p; else ReportSwitch(p); }, automaticSessionRepair, checkBeforeClose);
             Exception? transportError = null;
             try { await core.CommandAsync(command, accountID); }
             catch (Exception ex) { transportError = ex; }
@@ -529,6 +630,21 @@ public sealed class GuardedAccountClient : IAccountClient, IResetCardClient, IAc
                     if (core == null) await InitializeAsync();
                 }
             } else if (transportError != null) { throw transportError; }
+            else if (transaction.OpenSucceeded && completed != null && core.State.Error == null) {
+                // The host has acknowledged the handoff. A continuation failure
+                // cannot roll back an already successful account change.
+                UpdateSwitchHistory(accountID.Value, remove:false);
+                liveThreads = [];
+                var notice = completed.Notice;
+                if (taskGuard!.NeedsResume && desktop.Stop is { } stop && transaction.LaunchedLogin is { } login) {
+                    ReportSwitch(new(95, "正在核对中断的任务，等待 Codex 就绪…"));
+                    var result = core.State.ActiveAccountID == accountID
+                        ? await taskGuard.ResumeAsync(stop, login.Account, login.Email, usageLifetime.Token)
+                        : "当前账号尚未确认，已跳过自动续跑。";
+                    notice = string.IsNullOrEmpty(notice) ? result : notice + "\n" + result;
+                }
+                ReportSwitch(completed with { Notice = notice ?? desktop.LaunchNotice });
+            }
         } finally {
             taskGuard = null; transaction?.Dispose(); transaction = null; busy = false; ExitCommands(); Notify();
         }
@@ -633,7 +749,9 @@ public sealed class GuardedAccountClient : IAccountClient, IResetCardClient, IAc
     public async ValueTask DisposeAsync() {
         Task? automatic;
         lock (commandStateLock) { stopping = true; automatic = automaticUsageTask; }
-        usageLifetime.Cancel(); if (automatic != null) await automatic;
+        usageLifetime.Cancel(); recoveryTimer?.Dispose();
+        if (automatic != null) await automatic;
+        if (recoveryTask != null) await recoveryTask;
         Task[] reads; lock (commandStateLock) reads = manualReads.Values.ToArray();
         await Task.WhenAll(reads);
         // A pending add can own commands until the host stops. Cancel it first;

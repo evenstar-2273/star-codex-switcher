@@ -15,7 +15,7 @@ public interface IDesktopOperations
     Task OpenAsync(CancellationToken cancellationToken);
 }
 
-public sealed class DesktopController(Func<CancellationToken, Task<DesktopInstallation>> discover) : IDesktopOperations
+public sealed class DesktopController(Func<CancellationToken, Task<DesktopInstallation>> discover) : ICodexDesktop
 {
     private const int ErrorInsufficientBuffer = 122;
     private const int ErrorSuccess = 0;
@@ -192,16 +192,81 @@ public sealed class DesktopController(Func<CancellationToken, Task<DesktopInstal
         finally { foreach (var process in processes) process.Dispose(); }
     }
 
-    public async Task OpenAsync(CancellationToken cancellationToken)
+    private DesktopInstallation? observedInstallation;
+    async Task<DesktopStatus> ICodexDesktop.InspectAsync(int port, CancellationToken ct)
+    {
+        // Cache only the successful live probe. Close and launch still resolve
+        // the Store manifest again, including after a package update.
+        var installation = observedInstallation ??= await discover(ct);
+        var processes = FindDesktopProcesses(installation);
+        try {
+            if (processes.Count == 0) {
+                observedInstallation = null;
+                if (installation.AppUserModelId != null && !File.Exists(installation.Executable)) return DesktopStatus.Unavailable;
+                return DesktopStatus.Stopped;
+            }
+            if (port < 1024 || !OperatingSystem.IsWindows()) return DesktopStatus.Unavailable;
+            var pid = LoopbackListener(port);
+            using var current = Process.GetCurrentProcess();
+            return processes.Any(p => p.Id == pid && !p.HasExited && p.SessionId == current.SessionId)
+                ? DesktopStatus.Connected : DesktopStatus.Unavailable;
+        } finally { foreach (var process in processes) process.Dispose(); }
+    }
+
+    [DllImport("iphlpapi.dll")]
+    private static extern int GetExtendedTcpTable(IntPtr table, ref int size, bool sort, int family, int tableClass, int reserved);
+    private static int LoopbackListener(int port)
+    {
+        const int ipv4 = 2, ownerPidListener = 3;
+        int size = 0;
+        if (GetExtendedTcpTable(IntPtr.Zero, ref size, false, ipv4, ownerPidListener, 0) != ErrorInsufficientBuffer ||
+            size < 4 || size > 16 * 1024 * 1024) return -1;
+        var table = Marshal.AllocHGlobal(size);
+        try {
+            if (GetExtendedTcpTable(table, ref size, false, ipv4, ownerPidListener, 0) != 0) return -1;
+            // MIB_TCPTABLE_OWNER_PID: count followed by six DWORDs per listener.
+            var count = Marshal.ReadInt32(table);
+            if (count < 0 || count > (size - 4) / 24) return -1;
+            for (var i = 0; i < count; i++) {
+                var row = table + 4 + i * 24;
+                if (Marshal.ReadInt32(row, 4) == 0x0100007f &&
+                    (Marshal.ReadByte(row, 8) << 8 | Marshal.ReadByte(row, 9)) == port) return Marshal.ReadInt32(row, 20);
+            }
+            return -1;
+        } finally { Marshal.FreeHGlobal(table); }
+    }
+
+    [ComImport, Guid("2E941141-7F97-4756-BA1D-9DECDE894A3D"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IApplicationActivationManager
+    {
+        void ActivateApplication([MarshalAs(UnmanagedType.LPWStr)] string appId,
+            [MarshalAs(UnmanagedType.LPWStr)] string arguments, uint options, out uint pid);
+    }
+
+    public Task OpenAsync(CancellationToken cancellationToken) => OpenAsync(0, cancellationToken);
+    public async Task OpenAsync(int port, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        observedInstallation = null;
         var installation = await discover(cancellationToken);
-        var info = installation.AppUserModelId == null
-            ? new ProcessStartInfo(installation.Executable) { UseShellExecute = true }
-            : new ProcessStartInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe"))
-                { UseShellExecute = false, CreateNoWindow = true };
-        if (installation.AppUserModelId != null) info.ArgumentList.Add("shell:AppsFolder\\" + installation.AppUserModelId);
-        using var launched = Process.Start(info) ?? throw new IOException("Codex Desktop could not be opened; the selected account remains active.");
+        if (port is < 0 or > 65535) throw new ArgumentOutOfRangeException(nameof(port));
+        const string address = "--remote-debugging-address=127.0.0.1";
+        var option = $"--remote-debugging-port={port}";
+        if (port > 0 && installation.AppUserModelId != null && OperatingSystem.IsWindows()) {
+            // Explorer shell:AppsFolder activation silently discards arguments.
+            var type = Type.GetTypeFromCLSID(new Guid("45BA127D-10A8-46EA-8AB7-56EA9078943C"), throwOnError: true)!;
+            var manager = (IApplicationActivationManager)Activator.CreateInstance(type)!;
+            try { manager.ActivateApplication(installation.AppUserModelId, address + " " + option, 0, out _); }
+            finally { Marshal.ReleaseComObject(manager); }
+        } else {
+            var info = installation.AppUserModelId == null
+                ? new ProcessStartInfo(installation.Executable) { UseShellExecute = true }
+                : new ProcessStartInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe"))
+                    { UseShellExecute = false, CreateNoWindow = true };
+            if (installation.AppUserModelId != null) info.ArgumentList.Add("shell:AppsFolder\\" + installation.AppUserModelId);
+            if (port > 0) { info.ArgumentList.Add(address); info.ArgumentList.Add(option); }
+            using var launched = Process.Start(info) ?? throw new IOException("Codex Desktop could not be opened; the selected account remains active.");
+        }
         var stopwatch = Stopwatch.StartNew();
         while (stopwatch.Elapsed < TimeSpan.FromSeconds(15))
         {

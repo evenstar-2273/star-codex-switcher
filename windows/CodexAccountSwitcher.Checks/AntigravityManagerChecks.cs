@@ -29,6 +29,11 @@ internal static class AntigravityManagerChecks
     private sealed class FakeDesktop : IAgDesktop
     {
         public int Attempts;
+        public int Kept;
+        public Task SwitchKeepingWindowsAsync(AgCredential credential, CancellationToken ct)
+        {
+            Kept++; return SwitchAsync(credential, ct);
+        }
         public AgException? Failure;
         public Task<AgCredential> ReadLocalAsync(CancellationToken ct) => Task.FromResult(Login(First));
         public Task SwitchAsync(AgCredential credential, CancellationToken ct)
@@ -183,6 +188,9 @@ internal static class AntigravityManagerChecks
         network.Validate = _ => throw new AgException("授权已失效。", true);
         await Reject(manager.ExecuteAsync("switch", [second]), "无效登录不能切换。");
         Check(Row(await manager.ExecuteAsync("list"), Second).NeedsAuth, "失效账号应显示重新授权。");
+        network.Authorized = Login(First);
+        await Reject(manager.ExecuteAsync("authorizeSwitch", [second], "keep"),"授权选错账号时不可继续切换。");
+        Check(desktop.Attempts == attempts, "授权选错账号不可写入桌面。");
         network.Authorized = Login(Second, "reauthorized");
         var updated = Row(await manager.ExecuteAsync("authorize", [second]), Second);
         Check(updated.Id == second && updated.Note == "新备注" && updated.SealedNotePassword != null && !updated.NeedsAuth,
@@ -197,6 +205,10 @@ internal static class AntigravityManagerChecks
             warning.Accounts.Count(row => row.Current) == 1 && warning.Accounts[0].LastUsed > 0,
             "登录写入后若仅启动失败，应标记新账号并提示手动打开。");
         desktop.Failure = null;
+        var beforeRetry = desktop.Attempts;
+        var recovered = await manager.ExecuteAsync("authorizeSwitch", [second], "keep");
+        Check(desktop.Attempts == beforeRetry + 1 && desktop.Kept == 1 && Row(recovered, Second).Current &&
+            recovered.RefreshIds?.Single() == second, "授权成功只按原方式切换一次。");
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var finish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         network.Validate = async login => { started.SetResult(); await finish.Task.WaitAsync(Timeout); return login; };
@@ -249,6 +261,7 @@ internal static class AntigravityManagerChecks
             "验证链接应指向所选邮箱并保留原有参数。");
         var count = desktop.Attempts;
         await Reject(manager.ExecuteAsync("switch", [id]), "待验证账号不能切换。");
+        await Reject(manager.ExecuteAsync("authorizeSwitch",[id],"keep"), "网页验证不能由重新授权绕过。");
         Check(desktop.Attempts == count, "待验证账号不得写入桌面。");
         network.Refresh = _ => throw new AgException("网络暂不可用。");
         var offline = Row(await manager.ExecuteAsync("refresh", [id]));

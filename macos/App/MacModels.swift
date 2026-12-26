@@ -10,17 +10,48 @@ struct MacAccount: Decodable, Identifiable {
     let subscription: MacSubscription?; let planType: String?; let subscriptionStatus: String
     var id: UUID { profile.id }
 }
+struct MacAccountLimit: Codable {
+    var id: UUID
+    var short: Int
+    var week: Int
+}
+struct MacSwitchPolicy: Codable {
+    var short = 20
+    var week = 20
+    var overrides: [MacAccountLimit] = []
+    var rules: [String] = []
+    var plans = ["pro","plus","go","team","business","enterprise","edu","free"]
+    var withoutCreditFirst = false
+}
+struct MacRecovery: Decodable {
+    let account: UUID
+    let thread: UUID
+    let prompt: String
+    let status: String
+}
 struct MacPreferences: Decodable {
     var automaticSessionRepair = true
+    var liveTaskDetection = false
+    var resumeInterruptedTasks = false
+    var autoSwitchLowQuota = false
+    var switchPolicy = MacSwitchPolicy()
+    var recovery: MacRecovery?
+    var liveThreads: [UUID] = []
     var autoResetEnabled = false
     var quotaRefreshIntervalMinutes = 5
     var showsMenuBarPercentage = true
     var statusBarUsageWindow = "fiveHour"
     init() {}
-    private enum CodingKeys: String, CodingKey { case automaticSessionRepair, autoResetEnabled, quotaRefreshIntervalMinutes, showsMenuBarPercentage, statusBarUsageWindow }
+    private enum CodingKeys: String, CodingKey { case automaticSessionRepair, liveTaskDetection, resumeInterruptedTasks, autoSwitchLowQuota, switchPolicy, recovery, liveThreads, autoResetEnabled, quotaRefreshIntervalMinutes, showsMenuBarPercentage, statusBarUsageWindow }
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         automaticSessionRepair = try values.decodeIfPresent(Bool.self, forKey: .automaticSessionRepair) ?? true
+        liveTaskDetection = try values.decodeIfPresent(Bool.self, forKey: .liveTaskDetection) ?? false
+        resumeInterruptedTasks = try values.decodeIfPresent(Bool.self, forKey: .resumeInterruptedTasks) ?? false
+        autoSwitchLowQuota = try values.decodeIfPresent(Bool.self, forKey: .autoSwitchLowQuota) ?? false
+        switchPolicy = try values.decodeIfPresent(MacSwitchPolicy.self, forKey: .switchPolicy) ?? MacSwitchPolicy()
+        recovery = try values.decodeIfPresent(MacRecovery.self, forKey: .recovery)
+        liveThreads = try values.decodeIfPresent([UUID].self, forKey: .liveThreads) ?? []
         autoResetEnabled = try values.decodeIfPresent(Bool.self, forKey: .autoResetEnabled) ?? false
         quotaRefreshIntervalMinutes = try values.decodeIfPresent(Int.self, forKey: .quotaRefreshIntervalMinutes) ?? 5
         showsMenuBarPercentage = try values.decodeIfPresent(Bool.self, forKey: .showsMenuBarPercentage) ?? true
@@ -33,7 +64,10 @@ struct MacSnapshot: Decodable {
 }
 struct MacBadge: Decodable { let key: String; let label: String; let background: String; let foreground: String; let border: String }
 struct MacPresentation: Decodable, Identifiable { let id: UUID; let badge: MacBadge; let windows: [MacQuota]; let authenticationFailed: Bool; let error: String?; let reset: String }
-struct MacProgress: Decodable { let percent: Int; let message: String; let notice: String?; let activity: String? }
+struct MacProgress: Decodable {
+    let percent: Int; let message: String; let notice: String?; let activity: String?
+    let choiceId: String?; let seconds: Int?; let hint: String?; let disconnected: Bool?
+}
 struct MacReply: Decodable, Sendable {
     var content: String?
     var preview: String?
@@ -43,7 +77,7 @@ struct MacReply: Decodable, Sendable {
     var refreshIds: [UUID]?
 
     func savedRefreshTargets(for action: String) -> [UUID] {
-        guard ["authorize", "import", "local"].contains(action), let refreshIds, !refreshIds.isEmpty else { return [] }
+        guard ["authorize", "authorizeSwitch", "import", "local"].contains(action), let refreshIds, !refreshIds.isEmpty else { return [] }
         let requested = Set(refreshIds)
         return (accounts ?? []).filter { !$0.deleted && requested.contains($0.id) }.map(\.id)
     }

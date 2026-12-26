@@ -226,8 +226,47 @@ internal static class SessionVisibilityChecks
             using (var repair = new SessionVisibilityRepair(linked, default)) Throws(() => repair.Apply(b, null));
             Check(File.ReadAllText(Path.Combine(external, "state_5.sqlite")) == "KEEP", "Inner junction cannot mutate external files");
             Directory.Delete(Path.Combine(linked, "sqlite"));
+            CheckSidebar(root, aOwner, bOwner, b);
             Console.WriteLine($"PASS: {passed} isolated project/session and guarded-switch assertions."); return 0;
         } finally { Directory.Delete(root, true); }
+    }
+    private static void CheckSidebar(string root, string first, string next, LoginCredential target)
+    {
+        var dir = Directory.CreateDirectory(Path.Combine(root, "sidebar")).FullName;
+        var path = Path.Combine(dir, ".codex-global-state.sqlite");
+        var old = Path.Combine(dir, ".codex-global-state.json"); File.WriteAllText(old, "obsolete");
+        File.WriteAllBytes(path, []);
+        var source = "electron-owner-atoms:" + first; var dest = "electron-owner-atoms:" + next;
+        const string order = "unified-sidebar-project-order-v1", expanded = "sidebar-project-expanded-v1-codex:a",
+            list = "sidebar-project-list-expanded-v1", pins = "app-server-pinned-thread-order-v1";
+        using var db = Open(path);
+        db.Query("PRAGMA user_version=1");
+        db.Query("CREATE TABLE settings(scope TEXT,key TEXT,value TEXT, PRIMARY KEY(scope,key))");
+        void Put(string scope, string key, object value) => db.Query("INSERT INTO settings VALUES(?,?,?)",scope,key,JsonSerializer.Serialize(value));
+        string? Read(string key) => db.Query("SELECT value FROM settings WHERE scope=? AND key=?",dest,key).SingleOrDefault()?["value"];
+        Put("global","electron-renderer-content-owner",first);
+        Put("global","local-projects",new { a = new {}, b = new {} });
+        Put("global",ProjectAccountState.Hosts,new { t1="local",t2="remote" });
+        Put(source, order, new[] {"codex:project:b","private-source","codex:project:a"});
+        Put(dest, order, new[] {"codex:project:a","remote","codex:project:b"});
+        Put(source, expanded, false); Put(dest, list, true);
+        var state = Path.Combine(dir,"state_5.sqlite"); File.WriteAllBytes(state, []);
+        using var local = Open(state);
+        local.Query("CREATE TABLE threads(id TEXT,archived INTEGER,thread_section_id INTEGER,section_position INTEGER)");
+        local.Query("CREATE TABLE thread_sections(id INTEGER,name TEXT)");
+        local.Query("INSERT INTO thread_sections VALUES(1,'Pinned')");
+        local.Query("INSERT INTO threads VALUES ('t1',0,1,1),('t2',0,1,0)");
+        using var repair = new SessionVisibilityRepair(dir,default);
+        repair.Apply(target,null);
+        Check(Read(order) == """["codex:project:b","remote","codex:project:a"]""" && Read(expanded) == "false" && Read(list) == null,
+            "Native sidebar preserves private slots, local order, default and explicit collapse");
+        Check(Read(pins) == """["t1"]""" && File.ReadAllText(old) == "obsolete","Only verified local pins seed new owner, JSON stays untouched");
+        repair.Restore();
+        Check(Read(expanded) == null && Read(list) == "true" && Read(pins) == null && Read(order)!.StartsWith("""["codex:project:a"""), "Native sidebar rollback");
+        Put(dest,pins,Array.Empty<string>());
+        using var repeat = new SessionVisibilityRepair(dir,default);
+        repeat.Apply(target,null);
+        Check(Read(pins) == "[]" && Read("unified-sidebar-pinned-order-v1") == null,"Explicit unpin is retained");
     }
     private static ProfileSqlite Open(string path) => new(path, true, default, Stopwatch.StartNew(), TimeSpan.FromSeconds(10));
     private static void Throws(Action action) { try { action(); } catch (Exception ex) when (ex is IOException or OperationCanceledException) { passed++; return; } throw new Exception("Expected protected failure"); }

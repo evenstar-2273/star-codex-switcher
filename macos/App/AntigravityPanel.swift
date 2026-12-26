@@ -11,6 +11,7 @@ struct AgAccountPanel: View {
     let completed: () -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var tab = 0
+    @State private var keepWindows = true
     @State private var text = ""
     @State private var notePassword = ""
     @State private var passwordLocked = false
@@ -44,8 +45,8 @@ struct AgAccountPanel: View {
                 Text(title).font(.title2.bold())
                 Spacer()
                 if busy { ProgressView().controlSize(.small) }
-                if busy, let operation = model.agOperation, ["authorize", "import", "local", "installCli"].contains(operation) {
-                    let label = operation == "authorize" ? "取消授权" : operation == "installCli" ? "取消安装" : "取消操作"
+                if busy, let operation = model.agOperation, ["authorize", "authorizeSwitch", "import", "local", "installCli"].contains(operation) {
+                    let label = operation.hasPrefix("authorize") ? "取消授权" : operation == "installCli" ? "取消安装" : "取消操作"
                     Button(cancelling ? "正在取消…" : label) { cancel() }.keyboardShortcut(.cancelAction).disabled(cancelling)
                 } else {
                     Button("关闭") { dismiss() }.keyboardShortcut(.cancelAction).disabled(busy)
@@ -85,7 +86,7 @@ struct AgAccountPanel: View {
             }
             .onDisappear {
                 notePassword = ""
-                if busy && !cancelling && model.agOperation == "authorize" { cancel() }
+                if busy && !cancelling && model.agOperation?.hasPrefix("authorize") == true { cancel() }
             }
     }
 
@@ -132,8 +133,18 @@ struct AgAccountPanel: View {
                 Button("下载 JSON") { export(copy: false) }.buttonStyle(.borderedProminent)
             }
         case .switchAccount:
-            Text("将退出并重新打开 Antigravity 2.x 桌面版，请先保存正在进行的工作。")
-            primary(first?.current == true ? "确认重启" : "确认切换", action: "switch")
+            if let account = model.agAccounts.first(where: { $0.id == first?.id && !$0.deleted }) {
+                if account.requiresVerification == true {
+                    Text("请完成网页验证并刷新额度后再切换。")
+                } else {
+                    if !account.current { Toggle("保留窗口切换", isOn: $keepWindows) }
+                    let keep = !account.current && keepWindows
+                    Text(keep ? "只重载后台服务。若桌面版未运行，将自动启动。" : "将退出并重新打开 Antigravity，请先保存工作。")
+                    if account.needsAuth { Text("请在 Google 授权页选择同一邮箱，授权成功后将自动继续切换。") }
+                    primary(account.needsAuth ? "重新授权并继续" : (account.current ? "确认重启" : "确认切换"),
+                            action: account.needsAuth ? "authorizeSwitch" : "switch", payload: keep ? "keep" : nil)
+                }
+            }
         case .delete:
             Text("所选账号和保存的凭据会移入本地回收站，可随时恢复。此操作不会退出桌面版登录。")
             primary("移入回收站", action: "delete", destructive: true)
@@ -314,11 +325,11 @@ struct AgAccountPanel: View {
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
     }
 
-    private func primary(_ label: String, action: String, destructive: Bool = false) -> some View {
+    private func primary(_ label: String, action: String, destructive: Bool = false, payload: String? = nil) -> some View {
         HStack {
             Spacer()
             Button(label, role: destructive ? .destructive : nil) {
-                perform { try await model.agRequest(action, ids: panel.ids); completed() }
+                perform { try await model.agRequest(action, ids: panel.ids, text: payload); completed() }
             }.buttonStyle(.borderedProminent)
         }
     }

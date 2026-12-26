@@ -24,7 +24,7 @@ enum AgProgress {
     static func text(for operation: String?, message: String? = nil) -> String? {
         let fallback: String
         switch operation {
-        case "authorize": fallback = "正在准备浏览器授权…"
+        case "authorize", "authorizeSwitch": fallback = "正在准备浏览器授权…"
         case "import": fallback = "正在验证并导入账号…"
         case "local": fallback = "正在获取本地账号…"
         case "switch": fallback = "正在验证并切换 Antigravity 登录…"
@@ -84,7 +84,7 @@ struct AgAccount: Decodable, Sendable, Identifiable {
 
     var hasNote: Bool { !note.isEmpty || sealedNotePassword?.isEmpty == false }
     var deleted: Bool { deletedAt > 0 }
-    var canSwitch: Bool { !deleted && !needsAuth && requiresVerification != true }
+    var canSwitch: Bool { !deleted && requiresVerification != true }
     var verificationLink: URL? {
         guard requiresVerification == true, let verificationUrl, let url = URL(string: verificationUrl),
               url.scheme == "https", url.user == nil, url.password == nil, url.port == nil || url.port == 443,

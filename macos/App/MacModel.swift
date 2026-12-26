@@ -138,7 +138,7 @@ final class MacModel: ObservableObject {
         do { reply = try await send(request) }
         catch {
             // A switch can discover a revoked login, and a cancelled browser flow may already have saved a login.
-            if ["switch", "authorize", "import", "local", "installCli"].contains(action) {
+            if ["switch", "authorizeSwitch", "authorize", "import", "local", "installCli"].contains(action) {
                 if let latest = try? await send(["command": "antigravity", "action": "list", "ids": [String]()]) {
                     agAccounts = latest.accounts ?? agAccounts
                     agCliGuide.update(latest.cliAvailable)
@@ -200,6 +200,14 @@ final class MacModel: ObservableObject {
                 }
             case "agProgress":
                 agProgress = AgProgress.text(for: agOperation, message: message["message"] as? String)
+            case "quotaSwitch":
+                guard !foreground, !showAntigravity, progress == nil, switching == nil,
+                      let text = message["accountID"] as? String, let target = UUID(uuidString: text),
+                      let ticket = message["ticket"] as? String,
+                      let window = NSApp.windows.first(where: { $0.title == "Star Codex Switcher" && $0.attachedSheet == nil }) else { return }
+                window.makeKeyAndOrderFront(nil)
+                NSApp.activate(ignoringOtherApps: true)
+                run("switch", account: target, text: ticket)
             case "progress":
                 progressDismissal?.cancel(); progress = try decode(message["progress"]!, as: MacProgress.self)
                 if progress?.activity == "cancelled" { progress = nil; return }
@@ -207,7 +215,17 @@ final class MacModel: ObservableObject {
             case "platform":
                 guard let id = message["id"] as? Int, let method = message["method"] as? String else { return }
                 Task {
-                    do { if method == "closeDesktop" { try await MacDesktop.close() } else if method == "openDesktop" { try await MacDesktop.open() } else { throw MacFailure(message: "无法识别桌面操作。") }; try write(["command": "platformReply", "id": id]) }
+                    do {
+                        let port = message["port"] as? Int ?? 0
+                        var response: [String: Any] = ["command": "platformReply", "id": id]
+                        switch method {
+                        case "closeDesktop": try await MacDesktop.close()
+                        case "openDesktop": try await MacDesktop.open(port: port)
+                        case "inspectDesktop": response["status"] = try await MacDesktop.inspect(port: port)
+                        default: throw MacFailure(message: "无法识别桌面操作。")
+                        }
+                        try write(response)
+                    }
                     catch { try? write(["command": "platformReply", "id": id, "error": error.localizedDescription]) }
                 }
             case "fatal": error = message["error"] as? String

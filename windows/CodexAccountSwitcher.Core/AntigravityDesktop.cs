@@ -105,9 +105,11 @@ public sealed class AntigravityDesktop : IAgDesktop
     }
 
     public Task SwitchAsync(AgCredential credential, CancellationToken ct) =>
-        Task.Run(() => SwitchCoreAsync(credential, ct), ct);
+        Task.Run(() => SwitchCoreAsync(credential, false, ct), ct);
+    public Task SwitchKeepingWindowsAsync(AgCredential credential, CancellationToken ct) =>
+        Task.Run(() => SwitchCoreAsync(credential, true, ct), ct);
 
-    private async Task SwitchCoreAsync(AgCredential credential, CancellationToken ct)
+    private async Task SwitchCoreAsync(AgCredential credential, bool keep, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(credential.Email) || string.IsNullOrWhiteSpace(credential.AccessToken) ||
             credential.ExpiresAt <= DateTimeOffset.UtcNow.ToUnixTimeSeconds())
@@ -122,17 +124,19 @@ public sealed class AntigravityDesktop : IAgDesktop
                 throw new AgException("Antigravity 桌面登录文件无法写入，请检查文件权限。");
             host.Prepare(directory, payload, credential.Email);
             ct.ThrowIfCancellationRequested();
-            await host.CloseAsync(ct).ConfigureAwait(false);
+            if (keep && FileLoginOnly) throw new AgException("独立登录需要重启 Antigravity，请改用重启切换。");
+            var reload = keep ? await host.CaptureReloadAsync(ct).ConfigureAwait(false) : null;
+            if (!keep) await host.CloseAsync(ct).ConfigureAwait(false);
             ct.ThrowIfCancellationRequested();
             // Once committing, publish both stores and restart even if the UI
             // goes away. Do not leave an older file for the next startup.
-            await PublishAndOpenAsync(path, payload, credential).ConfigureAwait(false);
+            await PublishAndOpenAsync(path, payload, credential, reload).ConfigureAwait(false);
         } catch (Exception e) when (e is IOException or UnauthorizedAccessException) {
             throw new AgException("无法更新 Antigravity 桌面登录文件，请检查目录权限并重试。");
         } finally { CryptographicOperations.ZeroMemory(payload); }
     }
 
-    private async Task PublishAndOpenAsync(string path, byte[] payload, AgCredential credential)
+    private async Task PublishAndOpenAsync(string path, byte[] payload, AgCredential credential, Func<Task<bool>>? reload)
     {
         SecureFiles.RejectLinks(path);
         if (!Directory.Exists(directory)) SecureFiles.CreatePrivateDirectory(directory);
@@ -144,10 +148,13 @@ public sealed class AntigravityDesktop : IAgDesktop
             try {
                 host.Publish(payload);
                 launching = true;
-                await host.OpenAsync(CancellationToken.None).ConfigureAwait(false);
+                if (reload == null) await host.OpenAsync(CancellationToken.None).ConfigureAwait(false);
+                else if (!await reload().ConfigureAwait(false)) throw new IOException();
             } catch {
                 // Only a committed native login remains valid on manual launch.
                 // File-based login depends on the environment of this launch.
+                if (launching && reload != null)
+                    throw new AgException("登录信息已写入，窗口已保留。后台服务重载未确认，请手动重启 Antigravity 使登录生效。", updated: credential);
                 if (launching && !FileLoginOnly)
                     throw new AgException("登录信息已写入，未能自动启动 Antigravity，请手动打开。", updated: credential);
                 // Only revert the file we wrote. Never overwrite a newer login
@@ -195,5 +202,7 @@ internal interface IAgDesktopHost : IDesktopOperations
     bool FileLoginOnly { get; }
     byte[]? ReadLocal(string directory) => null;
     void Prepare(string directory, byte[] payload, string email);
+    Task<Func<Task<bool>>?> CaptureReloadAsync(CancellationToken ct) =>
+        throw new AgException("无法确认后台服务，请改用重启切换。");
     void Publish(byte[] payload);
 }

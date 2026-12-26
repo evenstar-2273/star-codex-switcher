@@ -155,6 +155,9 @@ internal static class GuardedChecks
                     Require(File.ReadAllBytes(Path.Combine(active, "auth.json")).SequenceEqual(previous), "Host recovery lost previous credentials");
                     Require(recoveryDesktop.Opened == 1 && client.State.Error?.Contains("Previous login restored") == true, "Recovery must reopen and report failure");
                 }
+#if !MACOS
+                await LiveHandoffChecks.RunAsync(host, data, active);
+#endif
             }
             Console.WriteLine($"PASS: {passed} guarded switching/import assertions (synthetic credentials only).");
             return 0;

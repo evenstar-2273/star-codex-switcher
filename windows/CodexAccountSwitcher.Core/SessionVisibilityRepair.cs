@@ -7,7 +7,8 @@ using System.Text.RegularExpressions;
 
 namespace CodexAccountSwitcher.Core;
 
-public sealed record SwitchProgress(int Percent, string Message, string? Notice = null, string? Activity = null);
+public sealed record SwitchProgress(int Percent, string Message, string? Notice = null, string? Activity = null,
+    string? ChoiceId = null, int? Seconds = null, string? Hint = null, bool Disconnected = false);
 public interface ISwitchProgressSource { event Action<SwitchProgress>? SwitchProgressChanged; }
 
 // Local launch maintenance. Apply only after Desktop stops and target
@@ -22,6 +23,7 @@ internal sealed class SessionVisibilityRepair : IDisposable
     private string StatePath => Path.Combine(home, ".codex-global-state.json");
     private byte[]? beforeState, afterState;
     private bool stateWritten;
+    private DesktopSidebar? sidebar;
     private readonly Stopwatch clock = Stopwatch.StartNew();
     private readonly CancellationToken cancellation;
     private static readonly TimeSpan Budget = Timeout.InfiniteTimeSpan;
@@ -34,7 +36,7 @@ internal sealed class SessionVisibilityRepair : IDisposable
     }
     private sealed record TimeEdit(string Path, long Length, DateTime Before, DateTime After);
     internal int RepairedThreads { get; private set; }
-    internal bool RestoredProjects => afterState != null;
+    internal bool RestoredProjects => afterState != null || sidebar?.Changed == true;
     internal string? ProjectNotice { get; private set; }
     internal int CorrectedProjectAliases { get; private set; }
     internal SessionVisibilityRepair(string home, CancellationToken cancellation) { this.home = Path.GetFullPath(home); this.cancellation = cancellation; }
@@ -53,7 +55,7 @@ internal sealed class SessionVisibilityRepair : IDisposable
                 var edit = new DatabaseEdit(path, db); edits.Add(edit); db.Query("BEGIN IMMEDIATE");
             }
             report?.Invoke(new(58, "正在恢复本地项目分组…"));
-            if (before != null && (before.ContainsKey(ProjectAccountState.Scopes) || before.ContainsKey("local-projects"))) {
+            if (before != null && (before.ContainsKey(ProjectAccountState.Scopes) || before.ContainsKey("local-projects") || sidebar != null)) {
                 var (projects, threads) = ReadProjects(before);
                 var aliases = NativeProjectAliases.Normalize(before, home, projects, Check);
                 CorrectedProjectAliases = aliases.Corrected;
@@ -64,7 +66,8 @@ internal sealed class SessionVisibilityRepair : IDisposable
                 }
                 if (ProjectAccountState.HasAmbiguousProjectMappings(after, home))
                     ProjectNotice = "部分重复项目入口缺少一致的导入记录，已保留原项目与会话关联，未自动处理。";
-                if (!JsonNode.DeepEquals(before, after)) {
+                if (sidebar != null) sidebar.PlanLayout(before, after, ProjectAccountState.Owner(target), edits.FirstOrDefault()?.Db);
+                else if (!JsonNode.DeepEquals(before, after)) {
                     afterState = JsonSerializer.SerializeToUtf8Bytes(after);
                 }
             }
@@ -75,6 +78,7 @@ internal sealed class SessionVisibilityRepair : IDisposable
             foreach (var edit in edits) foreach (var row in edit.Rows) WriteRow(edit.Db, row.Id, row.After, row.Before);
             if (afterState != null) { ReplaceState(beforeState!, afterState); stateWritten = true; }
             foreach (var edit in edits) { Check(); edit.Db.Query("COMMIT"); edit.Committed = true; }
+            sidebar?.Commit();
             foreach (var time in times) {
                 Check(); SecureFiles.RejectLinks(time.Path);
                 var info = new FileInfo(time.Path);
@@ -86,10 +90,16 @@ internal sealed class SessionVisibilityRepair : IDisposable
             catch { throw new IOException("项目与会话修复未完成，恢复时检测到文件被占用或改变。请保持 Codex 关闭后重试。"); }
             if (ex is OperationCanceledException) throw;
             throw new IOException(ex is IOException && Regex.IsMatch(ex.Message, "[\\u4e00-\\u9fff]") ? ex.Message : "无法安全访问项目或会话文件，已停止本次修复。请关闭相关 Codex 窗口并检查数据目录权限后重试。");
-        } finally { foreach (var edit in edits) edit.Db.Dispose(); }
+        } finally { sidebar?.Dispose(); foreach (var edit in edits) edit.Db.Dispose(); }
     }
     private JsonObject? ReadState()
     {
+        var database = Path.Combine(home, ".codex-global-state.sqlite");
+        SecureFiles.RejectLinks(database);
+        if (File.Exists(database)) {
+            sidebar = new DesktopSidebar(database, cancellation);
+            return sidebar.Read();
+        }
         SecureFiles.RejectLinks(StatePath);
         if (!File.Exists(StatePath)) return null;
         beforeState = File.ReadAllBytes(StatePath);
@@ -245,6 +255,7 @@ internal sealed class SessionVisibilityRepair : IDisposable
     {
         foreach (var edit in edits.Where(edit => !edit.Committed)) edit.Db.Rollback();
         var failures = false;
+        try { sidebar?.Restore(); } catch { failures = true; }
         foreach (var edit in edits.Where(edit => edit.Committed && edit.Rows.Count > 0)) {
             try {
                 using var db = new ProfileSqlite(edit.Path, true, CancellationToken.None, Stopwatch.StartNew(), Budget);
@@ -260,5 +271,5 @@ internal sealed class SessionVisibilityRepair : IDisposable
         if (stateWritten) { try { ReplaceState(afterState!, beforeState!); stateWritten = false; } catch { failures = true; } }
         if (failures) throw new IOException("部分项目或会话状态已改变，已停止自动覆盖，请关闭 Codex 后重试。");
     }
-    public void Dispose() { foreach (var edit in edits) edit.Db.Dispose(); }
+    public void Dispose() { sidebar?.Dispose(); foreach (var edit in edits) edit.Db.Dispose(); }
 }

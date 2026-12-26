@@ -30,6 +30,10 @@ internal static class AntigravityDesktopChecks
         public void Prepare(string directory, byte[] payload, string email) => Step("prepare");
         public byte[]? ReadLocal(string directory) => Local?.Invoke();
         public Task CloseAsync(CancellationToken cancellationToken) { Step("close"); return Task.CompletedTask; }
+        public Task<Func<Task<bool>>?> CaptureReloadAsync(CancellationToken ct) {
+            Step("capture");
+            return Task.FromResult<Func<Task<bool>>?>(() => { Step("reload"); return Task.FromResult(true); });
+        }
         public void Publish(byte[] payload) { OnPublish?.Invoke(payload); Step("publish"); }
         public Task OpenAsync(CancellationToken cancellationToken) { Step("open"); return Task.CompletedTask; }
         private void Step(string action)
@@ -71,6 +75,28 @@ internal static class AntigravityDesktopChecks
                 "桌面文件和系统登录必须一致。");
             await desktop.SwitchAsync(credential, default);
             Check(host.Events.SequenceEqual(["prepare", "close", "publish", "open"]), "启动和写入顺序错误。");
+            host.Events.Clear();
+            await desktop.SwitchKeepingWindowsAsync(credential, default);
+            Check(host.Events.SequenceEqual(["prepare", "capture", "publish", "reload"]), "保留窗口不可调用退出和重启。");
+            host.Events.Clear(); host.Failure = "reload";
+            var warning = false;
+            try { await desktop.SwitchKeepingWindowsAsync(credential, default); }
+            catch (AgException ex) { warning = ex.Updated == credential && ex.Message.Contains("手动重启"); }
+            Check(warning && !host.Events.Contains("close") && !host.Events.Contains("open"),"重载失败应提示手动重启且不能关闭窗口。");
+            host.Failure = null; host.Events.Clear();
+            var exe = Path.Combine(root,"Antigravity.exe");
+            var server = Path.Combine(root,"language_server.exe");
+            var args = new[] { "--standalone", "--subclient_type=hub", "--app_data_dir", "antigravity" };
+            AntigravityServiceReload.Node[] rows = [
+                new(new(1,10,exe),0,[]), new(new(2,11,exe),1,["--type=utility"]),
+                new(new(3,12,server),2,args), new(new(4,12,server),1,[..args,"--headless"]),
+                new(new(5,12,server),1,[..args,"--persistent_mode"]),new(new(6,12,server),0,args),
+                new(new(7,12,"shell"),1,["--type=utility"]),new(new(8,13,server),7,args),
+                new(new(9,9,server),1,args)];
+            var probe = AntigravityServiceReload.Select(rows, [exe])!;
+            Check(probe.Services is [{ Pid: 3 }] && !AntigravityServiceReload.Replaced(probe,probe) &&
+                AntigravityServiceReload.Replaced(probe,new(probe.Root,[new(10,15,server)])),
+                "只能重载主窗口下属的桌面服务，不能触及其他进程。");
             Check(await desktop.ReadLocalAsync(default) == (credential with { Email = "" }),
                 "桌面登录文件应可重新解析，由网络层校验邮箱。");
             host.Local = () => AntigravityDesktop.SerializeCredential(credential with { AccessToken = "native-new" });

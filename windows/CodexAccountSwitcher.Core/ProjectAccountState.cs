@@ -95,15 +95,17 @@ internal static class ProjectAccountState
                 source.ContainsKey("project-order") && source["project-order"] is not JsonArray)
                 throw new IOException("项目分组记录格式不兼容，已保留原文件并停止切换。");
         }
-        MergeVerifiedLocal(globals, current, sources, home, projects, threads);
+        var layoutIds = MergeVerifiedLocal(globals, current, sources, home, projects, threads);
         foreach (var key in Scoped) { after.Remove(key); if (globals.ContainsKey(key)) after[key] = globals[key]?.DeepClone(); }
         var nextAtoms = (JsonObject)target["atoms"]!;
         foreach (var pair in atoms.Where(pair => SharedAtoms.Contains(pair.Key))) nextAtoms[pair.Key] = pair.Value?.DeepClone();
+        if (String(original["owner"]) is { } active && active != "signed-out" && active != owner)
+            DesktopSidebar.LegacyLayout(atoms, nextAtoms, layoutIds, current);
         after[Atoms] = nextAtoms.DeepClone();
         scopes["owner"] = owner; inactive.Remove(owner); after[Scopes] = scopes;
         return after;
     }
-    private static void MergeVerifiedLocal(JsonObject target, JsonObject current, JsonObject[] sources, string home, IReadOnlyList<Project> projects, IReadOnlyList<Thread> threads)
+    private static Dictionary<string, string> MergeVerifiedLocal(JsonObject target, JsonObject current, JsonObject[] sources, string home, IReadOnlyList<Project> projects, IReadOnlyList<Thread> threads)
     {
         var host = "local:" + home;
         string SourceHost(JsonObject source) => Object(source[Map]).Select(pair => pair.Key).FirstOrDefault(key => key.StartsWith("local:") && PathKey(key[6..]) == PathKey(home)) ?? host;
@@ -186,7 +188,8 @@ internal static class ProjectAccountState
         var order = Ids(target["project-order"]).ToList();
         foreach (var id in sources.SelectMany(source => Ids(source["project-order"])).Select(id => aliases.GetValueOrDefault(id)).OfType<string>().Concat(recovered.Select(pair => pair.Key)))
             if (!order.Contains(id)) order.Add(id);
-        target["project-order"] = Array(order);
+        target["project-order"] = Array(DesktopSidebar.MergeOrder(Ids(current["project-order"]).Where(currentAliases.ContainsKey)
+            .Select(id => currentAliases[id]), order.ToArray(), currentAliases.Values.ToHashSet()));
         if (current["pinned-project-ids"] is JsonArray && currentAliases.Count > 0) {
             var verified = currentAliases.Values.ToHashSet();
             string? Alias(string id) => currentAliases.GetValueOrDefault(id) ?? (serverToLegacy.TryGetValue(id, out var legacy) && verified.Contains(legacy) ? legacy : null);
@@ -215,5 +218,6 @@ internal static class ProjectAccountState
             (assignments.ContainsKey(t.Id) || t.ProjectId == null && (currentUngrouped.Contains(t.Id) || String(Object(current[Hosts])[t.Id]) == "local") && t.Cwd is { } cwd && LocalRoot(cwd))).Select(t => t.Id).ToHashSet();
         if (current["pinned-thread-ids"] is JsonArray && pinnable.Count > 0)
             target["pinned-thread-ids"] = Array(Ids(target["pinned-thread-ids"]).Where(id => !pinnable.Contains(id)).Concat(Ids(current["pinned-thread-ids"]).Where(pinnable.Contains)).Distinct());
+        return currentAliases;
     }
 }

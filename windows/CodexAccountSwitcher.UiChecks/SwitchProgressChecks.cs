@@ -36,8 +36,13 @@ internal static class SwitchProgressChecks
                 var actions = All<Button>(panel).Where(b => b.IsVisible).ToArray();
                 Check(actions.Length == 3 && actions.All(b => b.IsEnabled), "Busy task prompt offers wait, immediate switch and cancel.");
                 Capture(window, Path.Combine(output, dark ? "switch-task-dark.png" : "switch-task-light-narrow.png"));
+                client.Report(new(8, "检测到 2 个运行中的任务，6 秒后切换账号。", Activity: "countdown", ChoiceId: "fixture", Seconds: 6,
+                    Hint: "切号后仅续跑本次中断的主会话。可改为等待任务完成，或取消切换。")); Pump();
+                Check(All<TextBlock>(panel).Any(x => x.Text == "切号倒计时") && All<ProgressBar>(panel).Single().Value == 75,
+                    "Countdown uses a separate eight-second scale.");
+                Capture(window, Path.Combine(output, dark ? "switch-countdown-dark.png" : "switch-countdown-light-narrow.png"));
                 actions.Single(b => (string)b.Content == "等待任务完成后切换").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                Check(client.Decision == "switchWait", "Wait click bypasses the busy foreground command.");
+                Check(client.Decision == "switchWait" && client.ChoiceId == "fixture", "Wait click addresses only the active countdown.");
                 client.Report(new(8, "正在等待 Codex 空闲…", Activity: "waiting")); Pump();
                 Check(All<Button>(panel).Count(b => b.IsVisible && b.IsEnabled) == 2, "Cancel and proceed stay available while waiting.");
                 client.Report(new(58, "正在恢复本地项目分组…")); Pump();
@@ -84,6 +89,32 @@ internal static class SwitchProgressChecks
             Wait(() => manualClosedAt.ElapsedMilliseconds >= 2700);
             Check(overlay.Visibility == Visibility.Visible && overlay.Running, "Manual close cancels its pending timer");
             overlay.Finish("测试结束"); button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            window.Width = 850; window.Height = 675;
+            window.Navigate("settings"); Pump();
+            CheckBox? FindOption(string title) => All<CheckBox>(window).SingleOrDefault(box => AutomationProperties.GetName(box) == title);
+            void Enable(string title) {
+                var box = FindOption(title) ?? throw new Exception("Missing setting " + title);
+                Check(box.IsEnabled && box.IsChecked == false, "Task controls should start disabled and be actionable.");
+                box.IsChecked = true; box.RaiseEvent(new RoutedEventArgs(CheckBox.ClickEvent)); Pump();
+                Check(FindOption(title)?.IsChecked == true, "Enabled setting did not render.");
+            }
+            Check(FindOption("切号后自动续跑") == null && FindOption("低额度时自动切号") == null, "Dependent switches require opt-in.");
+            Enable("实时检测 Codex 任务"); Enable("切号后自动续跑"); Enable("低额度时自动切号");
+            FindOption("低额度时自动切号")!.BringIntoView(); Pump();
+            window.PageScrollViewer.ScrollToVerticalOffset(window.PageScrollViewer.VerticalOffset + 300); Pump();
+            Capture(window, Path.Combine(output, "switch-settings.png"));
+            foreach (var method in new[] { "SwitchRulesDialog", "QuotaWatchDialog" }) {
+                app.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() => {
+                    var dialog = window.OwnedWindows.OfType<Window>().Single();
+                    try {
+                        dialog.UpdateLayout();
+                        Check(All<TextBox>(dialog).Count() >= 2, "Rules and quota watch must be editable.");
+                        Check(!All<ScrollViewer>(dialog).Any(s => s.ComputedHorizontalScrollBarVisibility == Visibility.Visible), "No horizontal scrolling");
+                        Capture(dialog,Path.Combine(output, method + ".png"));
+                    } finally { dialog.Close(); }
+                }));
+                typeof(MainWindow).GetMethod(method,BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(window,null);
+            }
             Console.WriteLine($"PASS: {checks} switch progress assertions (dark/light, narrow, success/failure, input blocking).");
         } finally { window.CloseForExit(); Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(key, false); System.Threading.SynchronizationContext.SetSynchronizationContext(previousContext); }
     }
@@ -113,9 +144,19 @@ internal static class SwitchProgressChecks
         public AccountSnapshot State { get; private set; } = AccountSnapshot.Empty with { Settings = new("simplifiedChinese") };
         public Client() { State = State with { Accounts = [new(new(ID, "本地测试", "fixture@example.test"), "F", new(70, DateTimeOffset.Now.AddDays(3), 90, DateTimeOffset.Now.AddHours(2)), null)] }; }
         public Task CommandAsync(string command, Guid? accountID = null, bool? value = null, string? language = null) {
-            if (command != "switch") { Decision = command; return Task.CompletedTask; }
+            if (command is "liveTaskDetection" or "resumeInterruptedTasks" or "autoSwitchLowQuota") {
+                var options = State.Settings;
+                State = State with { ActiveAccountID = ID, Settings = command switch {
+                    "liveTaskDetection" => options with { LiveTaskDetection = value == true },
+                    "resumeInterruptedTasks" => options with { ResumeInterruptedTasks = value == true },
+                    _ => options with { AutoSwitchLowQuota = value == true }
+                } };
+                Changed?.Invoke(); return Task.CompletedTask;
+            }
+            if (command != "switch") { Decision = command; ChoiceId = language; return Task.CompletedTask; }
             State = State with { Error = null }; Changed?.Invoke(); pending = new(TaskCreationOptions.RunContinuationsAsynchronously); return pending.Task;
         }
+        public string? ChoiceId;
         public void Report(SwitchProgress progress) => SwitchProgressChanged?.Invoke(progress);
         public void Complete(string? error) { State = State with { Error = error }; Changed?.Invoke(); if (error == null) Report(new(100, "操作完成")); pending!.SetResult(); }
     }

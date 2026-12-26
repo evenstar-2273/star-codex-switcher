@@ -9,7 +9,7 @@ internal static class Program
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private static readonly object Output = new();
-    private static readonly Dictionary<int, TaskCompletionSource> PlatformReplies = new();
+    private static readonly Dictionary<int, TaskCompletionSource<string?>> PlatformReplies = new();
     private static readonly HashSet<int> Requests = new();
     private static int platformId;
     private static string accent = "purple";
@@ -17,7 +17,7 @@ internal static class Program
     private static AntigravityBridge? antigravity;
     private static readonly TaskCompletionSource Initialized = new();
     private static readonly TaskCompletionSource Closed = new();
-    private static readonly HashSet<string> Commands = new(["refresh", "refreshQuiet", "add", "cancelAdd", "register", "switch", "restart", "remove", "switchWait", "switchCancel", "switchNow", "automaticSessionRepair", "dismissError", "quotaRefreshInterval", "autoReset", "fiveHour", "language", "percentage", "statusBarUsageWindow"]);
+    private static readonly HashSet<string> Commands = new(["refresh", "refreshQuiet", "add", "cancelAdd", "register", "switch", "restart", "remove", "switchWait", "switchCancel", "switchNow", "switchPolicy", "quotaRecovery", "liveThreads", "liveTaskDetection", "resumeInterruptedTasks", "autoSwitchLowQuota", "automaticSessionRepair", "dismissError", "quotaRefreshInterval", "autoReset", "fiveHour", "language", "percentage", "statusBarUsageWindow"]);
 
     public static int Main(string[] args)
     {
@@ -58,6 +58,7 @@ internal static class Program
         client = new GuardedAccountClient(host, data, active, desktop: new Desktop(), authorizationAccentPreference: () => accent);
         antigravity = new AntigravityBridge(data, message => Send(new { kind = "agProgress", message }));
         client.Changed += Snapshot; client.SwitchProgressChanged += progress => Send(new { kind = "progress", progress });
+        client.AutomaticSwitchRequested += (accountID, ticket) => Send(new { kind = "quotaSwitch", accountID, ticket });
         var context = SynchronizationContext.Current!;
         _ = Task.Run(async () => {
             try {
@@ -86,7 +87,7 @@ internal static class Program
             if (command == "platformReply") {
                 if (PlatformReplies.Remove(id, out var reply)) {
                     if (request.TryGetProperty("error", out var failure) && failure.ValueKind == JsonValueKind.String) reply.TrySetException(new IOException(failure.GetString()));
-                    else reply.TrySetResult();
+                    else reply.TrySetResult(request.TryGetProperty("status", out var status) ? status.GetString() : null);
                 }
                 return;
             }
@@ -125,14 +126,21 @@ internal static class Program
         } catch (Exception ex) { Send(new { kind = "completed", id, error = Chinese(ex.Message) }); }
         finally { if (ownsRequest) Requests.Remove(id); }
     }
-    private sealed class Desktop : IDesktopOperations
+    private sealed class Desktop : ICodexDesktop
     {
         public Task CloseAsync(CancellationToken ct) => Call("closeDesktop", ct);
         public Task OpenAsync(CancellationToken ct) => Call("openDesktop", ct);
-        private static async Task Call(string method, CancellationToken ct) {
-            var id = ++platformId; var reply = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            PlatformReplies[id] = reply; Send(new { kind = "platform", id, method });
-            try { await reply.Task.WaitAsync(TimeSpan.FromSeconds(45), ct); }
+        public Task OpenAsync(int port, CancellationToken ct) => Call("openDesktop", ct, port);
+        public async Task<DesktopStatus> InspectAsync(int port, CancellationToken ct) =>
+            await Call("inspectDesktop", ct, port) switch {
+                "connected" => DesktopStatus.Connected,
+                "stopped" => DesktopStatus.Stopped,
+                _ => DesktopStatus.Unavailable
+            };
+        private static async Task<string?> Call(string method, CancellationToken ct, int port = 0) {
+            var id = ++platformId; var reply = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+            PlatformReplies[id] = reply; Send(new { kind = "platform", id, method, port });
+            try { return await reply.Task.WaitAsync(TimeSpan.FromSeconds(45), ct); }
             finally { PlatformReplies.Remove(id); }
         }
     }

@@ -27,6 +27,7 @@ internal static partial class Program
                     var buttons = All<Button>(dialog).ToArray();
                     var cancel = buttons.Single(b => Name(b) == "取消");
                     var confirm = buttons.Single(b => Name(b) == action);
+                    if (action == "保留窗口切换") Assert(buttons.Any(b => Name(b) == "重启切换"), "应同时提供重启方式");
                     Assert(cancel.IsDefault && cancel.IsCancel && cancel.IsKeyboardFocused && !confirm.IsDefault,
                         "确认弹窗应聚焦取消，回车和 Esc 默认取消，操作按钮不能默认执行");
                     Assert(dialog.Owner != null && dialog.Icon != null && !dialog.ShowInTaskbar, "确认弹窗保留所属窗口和应用图标");
@@ -63,8 +64,8 @@ internal static partial class Program
                 }
             }
             native.AccentPreference = "blue";
-            Dialog(() => Invoke("AgSwitch", account), "切换账号", $"confirm-switch-{(dark ? "dark" : "light")}", "Esc");
-            Dialog(() => Invoke("AgSwitch", before.Single(a => a.Current)), "重启 Antigravity",
+            Dialog(() => Invoke("AgSwitch", account), "保留窗口切换", $"confirm-switch-{(dark ? "dark" : "light")}", "Esc");
+            Dialog(() => Invoke("AgSwitch", before.Single(a => a.Current)), "确认重启",
                 $"confirm-restart-{(dark ? "dark" : "light")}", "关闭");
             Dialog(() => Invoke("AgConfirmExport", (object)ids), "导出 JSON", $"confirm-export-{(dark ? "dark" : "light")}");
             Dialog(() => Invoke("AgInstallCli", new object[] { null! }), "继续安装", $"confirm-install-{(dark ? "dark" : "light")}");

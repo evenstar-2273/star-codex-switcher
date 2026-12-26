@@ -201,6 +201,20 @@ struct MacPanel: View {
             }.onSubmit(saveInterval)
             Text("自定义范围 1–1440 分钟。后台静默刷新；禁用不影响手动刷新和到期前自动使用重置卡。应用驻留菜单栏时仍可刷新，电脑需保持唤醒。").font(.caption).foregroundStyle(.secondary)
             Toggle("切号或重启时自动修复项目和会话显示", isOn: Binding(get: { model.state.settings.automaticSessionRepair }, set: { model.run("automaticSessionRepair", value: $0) })).disabled(model.foreground)
+            Toggle("实时检测 Codex 任务", isOn: Binding(get: { model.state.settings.liveTaskDetection }, set: { model.run("liveTaskDetection", value: $0) })).disabled(model.foreground)
+            Text("更改后请通过本工具重启 Codex。开启会打开仅本机可访问的调试端口。运行中切号会倒计时 8 秒，可等待或取消。").font(.caption).foregroundStyle(.secondary)
+            if model.state.settings.liveTaskDetection {
+                Toggle("切号后自动续跑", isOn: Binding(get: { model.state.settings.resumeInterruptedTasks }, set: { model.run("resumeInterruptedTasks", value: $0) })).disabled(model.foreground)
+                Text("使用新账号，仅向本次切号中断的主会话发送一次继续指令。跳过已结束、等待审批或输入的任务。").font(.caption).foregroundStyle(.secondary)
+                if model.state.settings.resumeInterruptedTasks {
+                    Toggle("低额度时自动切号", isOn: Binding(get: { model.state.settings.autoSwitchLowQuota }, set: { model.run("autoSwitchLowQuota", value: $0) })).disabled(model.foreground)
+                    Text("刷新全部账号后，任一额度达到阈值时，选择各项均高于各自阈值的账号。仅在 Codex 已连接时生效。").font(.caption).foregroundStyle(.secondary)
+                    if model.state.settings.autoSwitchLowQuota { MacSwitchRules(model: model) }
+                }
+                if let id = model.state.activeAccountID, model.state.activeIdentityConfirmed {
+                    MacQuotaRecovery(model: model, account: id).id(id)
+                }
+            }
             Toggle("到期前自动使用重置卡", isOn: Binding(get: { model.state.settings.autoResetEnabled }, set: { model.run("autoReset", value: $0) })).disabled(model.foreground)
             Toggle("菜单栏显示剩余百分比", isOn: Binding(get: { model.state.settings.showsMenuBarPercentage }, set: { model.run("percentage", value: $0) }))
             Picker("菜单栏显示额度", selection: Binding(get: { model.state.settings.statusBarUsageWindow }, set: { model.run("statusBarUsageWindow", text: $0) })) { Text("5 小时").tag("fiveHour"); Text("7 天").tag("weekly") }
@@ -225,6 +239,128 @@ struct MacPanel: View {
         }
     }
     private func loadExport() { content = ""; preview = ""; perform { let value = try await model.request("export", account: selection, format: format); content = value.content ?? ""; preview = value.preview ?? "" } }
+}
+
+private struct MacSwitchRules: View {
+    @ObservedObject var model: MacModel
+    @State private var policy = MacSwitchPolicy()
+    @State private var order = Array(repeating: "", count: 4)
+    @State private var plans = ""
+    @State private var feedback = ""
+    @State private var busy = false
+    var body: some View {
+        DisclosureGroup("自动切号规则") {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("全局阈值").bold()
+                limits($policy.short, $policy.week)
+                Text("独立阈值").bold()
+                ForEach(model.state.accounts) { row in
+                    Toggle(row.profile.email ?? row.profile.displayName, isOn: Binding(get: {
+                        policy.overrides.contains { $0.id == row.id }
+                    }, set: { on in
+                        policy.overrides.removeAll { $0.id == row.id }
+                        if on { policy.overrides.append(MacAccountLimit(id: row.id, short: policy.short, week: policy.week)) }
+                    }))
+                    if policy.overrides.contains(where: { $0.id == row.id }) {
+                        limits(limit(row.id, \.short), limit(row.id, \.week))
+                    }
+                }
+                Text("未勾选的账号跟随全局。优先级全部留空时，优先选高出阈值最多的账号。").font(.caption).foregroundStyle(.secondary)
+                ForEach(0..<4, id: \.self) { i in
+                    Picker("第 \(i+1) 优先级", selection: $order[i]) {
+                        Text("不指定").tag(""); Text("套餐").tag("plan"); Text("最早到期").tag("expiry")
+                        Text("剩余额度").tag("remaining"); Text("重置卡").tag("credit")
+                    }
+                }
+                Picker("重置卡偏好", selection: $policy.withoutCreditFirst) {
+                    Text("有可用重置卡优先").tag(false); Text("无可用重置卡优先").tag(true)
+                }
+                TextField("套餐顺序，用逗号分隔", text: $plans)
+                Text("可选 pro、plus、go、team、business、enterprise、edu、free。未列出的排最后。").font(.caption).foregroundStyle(.secondary)
+                HStack { Button("保存规则") { save() }; Text(feedback).font(.caption) }
+            }.padding(.vertical, 8).disabled(busy || model.foreground)
+        }.onAppear {
+            policy = model.state.settings.switchPolicy
+            order = Array((policy.rules + Array(repeating: "", count: 4)).prefix(4))
+            plans = policy.plans.joined(separator: ", ")
+        }
+    }
+
+    private func limits(_ short: Binding<Int>, _ week: Binding<Int>) -> some View {
+        HStack {
+            Stepper("短周期 \(short.wrappedValue)%", value: short, in: 0...100)
+            Stepper("每周 \(week.wrappedValue)%", value: week, in: 0...100)
+        }
+    }
+    private func limit(_ id: UUID, _ key: WritableKeyPath<MacAccountLimit, Int>) -> Binding<Int> {
+        Binding(get: { policy.overrides.first(where: { $0.id == id })?[keyPath: key] ?? 0 }, set: { value in
+            if let i = policy.overrides.firstIndex(where: { $0.id == id }) { policy.overrides[i][keyPath: key] = value }
+        })
+    }
+    private func save() {
+        policy.rules = order.filter { !$0.isEmpty }
+        policy.plans = plans.lowercased().split(whereSeparator: { $0 == "," || $0 == "，" || $0.isWhitespace }).map(String.init)
+        guard Set(policy.rules).count == policy.rules.count, Set(policy.plans).count == policy.plans.count,
+              !policy.plans.isEmpty, Set(policy.plans).isSubset(of: Set(MacSwitchPolicy().plans)) else {
+            feedback = "请检查套餐名和重复的优先条件。"; return
+        }
+        busy = true
+        Task {
+            defer { busy = false }
+            do {
+                let data = try JSONEncoder().encode(policy)
+                _ = try await model.request("switchPolicy", text: String(decoding: data, as: UTF8.self))
+                feedback = "已保存规则。"
+            } catch { feedback = error.localizedDescription }
+        }
+    }
+}
+
+private struct MacQuotaRecovery: View {
+    @ObservedObject var model: MacModel
+    let account: UUID
+    @State private var thread = ""
+    @State private var prompt = "请继续刚才因额度用尽而暂停的任务，先核对已有进度，避免重复执行已完成的操作。"
+    @State private var feedback = ""
+    @State private var busy = false
+    var body: some View {
+        DisclosureGroup("原账号额度恢复后续跑") {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("每个账号指定一个主会话。仅对开启后观察到、且因额度耗尽而失败的任务发送一次指令。").font(.caption)
+                Button("读取正在运行的主会话") { run("liveThreads") }
+                ForEach(model.state.settings.liveThreads, id: \.self) { id in
+                    Button(id.uuidString) { thread = id.uuidString }.font(.caption.monospaced())
+                }
+                TextField("会话 ID 或链接", text: $thread)
+                TextField("继续指令", text: $prompt, axis: .vertical).lineLimit(2...5)
+                if let watch = model.state.settings.recovery {
+                    Text(watch.status).foregroundStyle(.secondary)
+                    Button("关闭续跑") { run("quotaRecovery") }
+                }
+                Button("保存并开启") {
+                    guard let raw = thread.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: "/").last,
+                          let id = UUID(uuidString: String(raw)), !prompt.isEmpty, prompt.utf16.count <= 500,
+                          let data = try? JSONEncoder().encode(["thread":id.uuidString, "prompt":prompt]) else {
+                        feedback = "请填写有效的会话 ID 和 1–500 字的继续指令。"; return
+                    }
+                    run("quotaRecovery", text: String(decoding: data, as: UTF8.self))
+                }
+                Text(feedback).font(.caption)
+            }.padding(.vertical, 8).disabled(model.foreground || busy)
+        }.onAppear {
+            if let watch = model.state.settings.recovery { thread = watch.thread.uuidString; prompt = watch.prompt }
+        }
+    }
+    private func run(_ command: String, text: String? = nil) {
+        busy = true
+        Task {
+            defer { busy = false }
+            do {
+                _ = try await model.request(command, account: account, text: text)
+                feedback = command == "liveThreads" ? (model.state.settings.liveThreads.isEmpty ? "暂无运行中的主会话。" : "请选择会话。") : "设置已保存。"
+            } catch { feedback = error.localizedDescription }
+        }
+    }
 }
 
 private struct MacUpdateSettings: View {

@@ -81,8 +81,29 @@ enum MacDesktop {
         try await Task.sleep(for: .milliseconds(150))
         guard try targets().isEmpty else { throw MacFailure(message: "Codex 在切换前重新启动，请关闭后重试。") }
     }
-    static func open() async throws {
+    static func inspect(port: Int) async throws -> String {
+        let apps = try targets()
+        guard !apps.isEmpty else { return "stopped" }
+        guard (1024...65535).contains(port) else { return "unavailable" }
+        let owners = try await Task.detached {
+            let process = Process(), pipe = Pipe()
+            process.executableURL = URL(fileURLWithPath: "/usr/sbin/lsof")
+            process.arguments = ["-nP", "-a", "-iTCP@127.0.0.1:\(port)", "-sTCP:LISTEN", "-t"]
+            process.standardOutput = pipe
+            process.standardError = FileHandle.nullDevice
+            try process.run()
+            let output = pipe.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            return Set(String(decoding: output, as: UTF8.self).split(separator: "\n").compactMap { Int32($0) })
+        }.value
+        return owners.count == 1 && apps.contains(where: { !$0.isTerminated && owners.contains($0.processIdentifier) })
+            ? "connected" : "unavailable"
+    }
+    static func open(port: Int = 0) async throws {
         let configuration = NSWorkspace.OpenConfiguration(); configuration.activates = true; configuration.createsNewApplicationInstance = true
+        if (1024...65535).contains(port) {
+            configuration.arguments = ["--remote-debugging-address=127.0.0.1", "--remote-debugging-port=\(port)"]
+        }
         configuration.environment = ["CODEX_HOME": try MacProcessIdentity.resolvedHome(ProcessInfo.processInfo.environment["CODEX_HOME"])]
         let application = try installed()
         let launched: NSRunningApplication
