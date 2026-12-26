@@ -113,12 +113,17 @@ for (const native of [false,true]) {
     assert.equal(await f.run(), "started");
     assert.equal(f.sends, 1);
 }
-{
-    const f = fixture();
+for (const native of [false, true]) {
+    const f = fixture(native);
     assert.deepEqual(await f.run(snapshot), []);
     f.status = active;
     f.last.status = "inProgress";
-    assert.deepEqual(await f.run(snapshot), [{ threadId, turn, waiting: false, child: false }]);
+    const task = { threadId, turn, waiting: false, child: false };
+    assert.deepEqual(await f.run(snapshot), [{ ...task, name: null }]);
+    for (const [input, expected] of [["检查切号", "检查切号"], ["会".repeat(81), "会".repeat(80)], [42, null]]) {
+        f.extra = { name: input, preview: "do not expose conversation content" };
+        assert.deepEqual(await f.run(snapshot), [{ ...task, name: expected }]);
+    }
     f.extra = { parentThreadId: other };
     assert.equal((await f.run(snapshot))[0].child, true);
     for (const flag of ["waitingOnApproval", "waitingOnUserInput"]) {
@@ -182,4 +187,4 @@ for (const change of ["thread/read", "thread/turns/list", "account/read", "threa
     assert.equal(await f.run(), "uncertain");
     assert.equal(f.sends, 1);
 }
-console.log("PASS: desktop RPC fixtures, pagination, approval and input, stale turns, queue/account races, interrupted-only resume, lost acknowledgement.");
+console.log("PASS: desktop RPC fixtures, bounded display names, pagination, approval and input, stale turns, queue/account races, interrupted-only resume, lost acknowledgement.");
