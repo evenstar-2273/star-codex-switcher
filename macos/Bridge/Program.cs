@@ -17,7 +17,7 @@ internal static class Program
     private static AntigravityBridge? antigravity;
     private static readonly TaskCompletionSource Initialized = new();
     private static readonly TaskCompletionSource Closed = new();
-    private static readonly HashSet<string> Commands = new(["refresh", "refreshQuiet", "add", "cancelAdd", "register", "switch", "restart", "remove", "switchWait", "switchCancel", "switchNow", "switchPolicy", "quotaRecovery", "liveThreads", "liveTaskDetection", "resumeInterruptedTasks", "autoSwitchLowQuota", "automaticSessionRepair", "dismissError", "quotaRefreshInterval", "autoReset", "fiveHour", "language", "percentage", "statusBarUsageWindow"]);
+    private static readonly HashSet<string> Commands = new(["refresh", "refreshQuiet", "add", "cancelAdd", "register", "switch", "authorizeSwitch", "restart", "remove", "resumeCancel", "resumeRetry", "switchWait", "switchCancel", "switchNow", "switchPolicy", "quotaRecovery", "liveThreads", "liveTaskDetection", "resumeInterruptedTasks", "autoSwitchLowQuota", "automaticSessionRepair", "dismissError", "quotaRefreshInterval", "autoReset", "fiveHour", "language", "percentage", "statusBarUsageWindow"]);
 
     public static int Main(string[] args)
     {

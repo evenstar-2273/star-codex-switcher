@@ -42,7 +42,7 @@ internal sealed class AntigravityBridge
         var text = request.TryGetProperty("text", out var payload) ? payload.GetString() : null;
         var valid = action switch
         {
-            "list" or "local" => ids.Length == 0,
+            "list" or "syncActive" or "local" => ids.Length == 0,
             "cli" => ids.Length == 0 && text != null,
             "installCli" => ids.Length == 0 && text is null,
             "authorize" => ids.Length <= 1,

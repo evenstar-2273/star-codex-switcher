@@ -44,6 +44,7 @@ internal sealed class AntigravityDesktopHost : IAgDesktopHost
 #if MACOS
     public bool FileLoginOnly => false;
     public byte[]? ReadLocal(string directory) => AntigravityDesktopKeychain.Read();
+    public byte[]? ObserveActive(string directory) => AntigravityDesktopKeychain.Read(silent:true);
 
     public void Prepare(string directory, byte[] payload, string email)
     {

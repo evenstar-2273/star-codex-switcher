@@ -14,7 +14,7 @@ internal interface ICodexDesktop : IDesktopOperations
 }
 
 internal sealed record LiveTaskOptions(bool Enabled = false, bool Resume = false, bool AutoSwitch = false);
-internal sealed record LiveTurn(Guid ThreadId, Guid? Turn, bool Waiting, bool Child);
+internal sealed record LiveTurn(Guid ThreadId, Guid? Turn, bool Waiting, bool Child, string? Name = null);
 internal sealed record StopWindow(long Start, long End);
 internal interface ICodexTasks
 {

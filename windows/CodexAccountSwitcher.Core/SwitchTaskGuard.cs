@@ -3,7 +3,7 @@ namespace CodexAccountSwitcher.Core;
 // A decision and the captured turns belong to one handoff only. No session
 // directory scan: a historical turn marker cannot prove a task is still live.
 internal sealed class SwitchTaskGuard(ICodexTasks source, LiveTaskOptions options,
-    TimeSpan? pollInterval = null, TimeSpan? second = null, string? automaticTarget = null)
+    TimeSpan? pollInterval = null, TimeSpan? second = null, string? automaticTarget = null, bool whileRunning = false)
 {
     private sealed record Choice(string Id, TaskCompletionSource<string> Reply);
     private Choice? choice;
@@ -28,7 +28,7 @@ internal sealed class SwitchTaskGuard(ICodexTasks source, LiveTaskOptions option
         this.restart = restart;
         observed = await source.SnapshotAsync(ct, requireConnected: automaticTarget != null);
         if (automaticTarget != null && (observed == null || observed.Any(t => t.Waiting) ||
-            observed is { Length: > 0 } && observed.All(t => t.Child) || !options.AutoSwitch || !options.Resume)) {
+            observed is { Length: > 0 } && (!whileRunning || observed.All(t => t.Child)) || !options.AutoSwitch)) {
             report?.Invoke(new(0, "暂不自动切换。", Activity: "cancelled"));
             return "deferred";
         }
@@ -92,47 +92,30 @@ internal sealed class SwitchTaskGuard(ICodexTasks source, LiveTaskOptions option
     internal async Task CheckAgainAsync(CancellationToken ct)
     {
         candidates = [];
-        if (immediate && (!options.Resume || restart || observed == null)) return;
+        if (automaticTarget == null && immediate && (!options.Resume || restart || observed == null)) return;
         var current = await source.SnapshotAsync(ct, requireConnected: automaticTarget != null);
         if (automaticTarget != null && current == null)
             throw new IOException("Codex 实时连接已断开，已停止自动切换。");
         if (current is { Length: 0 }) return;
+        if (automaticTarget != null && !whileRunning)
+            throw new IOException("检测到新任务，已暂停自动切号。");
         if ((!immediate || automaticTarget != null) && (current == null || (!countdown && !immediate) ||
-            current.Any(t => t.Waiting || observed?.Contains(t) != true)))
+            current.Any(t => t.Waiting || !WasObserved(t))))
             throw new IOException("任务状态在切换前发生变化或无法确认，已保留当前登录。请重新确认后再试。");
         if (!restart && options.Resume && current != null)
-            candidates = current.Where(t => !t.Waiting && !t.Child && t.Turn.HasValue && observed?.Contains(t) == true).Distinct().ToArray();
+            candidates = current.Where(t => !t.Waiting && !t.Child && t.Turn.HasValue && WasObserved(t)).Distinct().ToArray();
     }
 
-    internal async Task<string> ResumeAsync(StopWindow stop, string account, string email, CancellationToken ct)
+    private bool WasObserved(LiveTurn turn) => observed?.Any(t =>
+        t.ThreadId == turn.ThreadId && t.Turn == turn.Turn && !t.Waiting && t.Child == turn.Child) == true;
+
+    internal SwitchRecovery? Recovery { get; private set; }
+    internal Task<string> ResumeAsync(StopWindow stop, string account, string email, CancellationToken ct,
+        Action<SwitchProgress>? report = null)
     {
-        var pending = Interlocked.Exchange(ref candidates, []).ToList();
-        var total = pending.Count;
-        var started = 0;
-        var uncertain = 0;
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        deadline.CancelAfter(TimeSpan.FromSeconds(25));
-        var token = deadline.Token;
-        try {
-            // Give Desktop's own restoration priority. Never replay a completed
-            // operation or retry when the acknowledgement may have been lost.
-            await Task.Delay(tick * 3, token);
-            while (pending.Count > 0) {
-                foreach (var task in pending.ToArray()) {
-                    token.ThrowIfCancellationRequested();
-                    string result;
-                    try { result = await source.ResumeAsync(task, stop, account, email, token); }
-                    catch { result = "uncertain"; }
-                    if (result == "pending") continue;
-                    pending.Remove(task);
-                    if (result == "started") started++;
-                    else if (result != "skipped") uncertain++;
-                }
-                if (pending.Count > 0) await Task.Delay(tick, token);
-            }
-        } catch (OperationCanceledException) { }
-        var skipped = total - started - uncertain;
-        return $"已续跑 {started} 个任务。" + (skipped > 0 ? $"有 {skipped} 个任务未满足续跑条件，已跳过。" : "") +
-            (uncertain > 0 ? $"有 {uncertain} 个任务未确认结果，请在 Codex 查看，未重复发送。" : "");
+        var tasks = Interlocked.Exchange(ref candidates, []);
+        if (tasks.Length == 0) return Task.FromResult("没有待续跑的会话。");
+        Recovery = new(source, tasks, stop, account, email, tick);
+        return Recovery.RunAsync(null, report, ct);
     }
 }

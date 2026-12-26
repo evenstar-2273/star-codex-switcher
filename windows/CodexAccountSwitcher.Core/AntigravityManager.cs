@@ -19,6 +19,7 @@ public sealed class AntigravityManager
     private readonly SemaphoreSlim switching = new(1, 1);
     private readonly Lock storage = new();
     private Guid? switchingId;
+    private long catalogRevision;
     private string DirectoryPath => Path.Combine(root, "antigravity");
     private string FilePath => Path.Combine(DirectoryPath, "accounts.json");
     private string CliFile => Path.Combine(DirectoryPath, "cli-path");
@@ -92,6 +93,7 @@ public sealed class AntigravityManager
             if (write) {
                 SecureFiles.CreatePrivateDirectory(DirectoryPath);
                 SecureFiles.AtomicWrite(FilePath, JsonSerializer.SerializeToUtf8Bytes(entries));
+                catalogRevision++;
             }
             return result;
         }
@@ -122,6 +124,9 @@ public sealed class AntigravityManager
         ct.ThrowIfCancellationRequested();
         switch (action) {
             case "list": return Result();
+            case "syncActive" when ids.Length == 0 && text == null:
+                SyncActive(ct);
+                return Result();
             case "installCli" when ids.Length == 0 && text == null:
                 SecureFiles.CreatePrivateDirectory(DirectoryPath);
                 var binary = await AntigravityCliInstaller.InstallAsync(CliDirectory, ct, ReportProgress);
@@ -256,6 +261,57 @@ public sealed class AntigravityManager
         return Result(action == "import" ? $"已处理 {rows.Length - failed} 条记录。" +
             (failed > 0 ? $"另有 {failed} 条未导入。{failure}" : "") : "账号已保存。")
             with { RefreshIds = saved.Count == 0 ? null : saved.ToArray() };
+    }
+
+    // Like Cockpit antigravity_active_sync, prefer exact matches, and never
+    // let a passive observation import, reauthorize or replace a stored login.
+    private static string? ActiveEmail(AgCredential observed)
+    {
+        if (AntigravityExchange.EmailValid(observed.Email)) return observed.Email;
+        if (observed.IdToken?.Split('.') is not [_, var payload, _]) return null;
+        try {
+            payload = payload.Replace('-', '+').Replace('_', '/');
+            using var json = JsonDocument.Parse(Convert.FromBase64String(payload.PadRight((payload.Length+3)/4*4,'=')));
+            var root = json.RootElement;
+            if (root.ValueKind == JsonValueKind.Object && root.TryGetProperty("email_verified",out var verified) &&
+                verified.ValueKind == JsonValueKind.True && root.TryGetProperty("email",out var email) &&
+                email.ValueKind == JsonValueKind.String && AntigravityExchange.EmailValid(email.GetString()!))
+                return email.GetString();
+        } catch (Exception ex) when (ex is JsonException or FormatException) { }
+        return null;
+    }
+
+    private void SyncActive(CancellationToken ct)
+    {
+        long revision;
+        lock (storage) {
+            if (switching.CurrentCount == 0 || !Load().Any(e => e.Account.DeletedAt == 0 && e.Login.RefreshToken.Length > 0)) return;
+            revision = catalogRevision;
+        }
+        try {
+            if (desktop.ObserveActive() is not { } live || string.IsNullOrWhiteSpace(live.RefreshToken)) return;
+            var email = ActiveEmail(live);
+            var match = Store(list => {
+                var eligible = list.Where(e => e.Account.DeletedAt == 0 && e.Login.RefreshToken.Length > 0).ToArray();
+                var exact = eligible.Where(e => e.Login.RefreshToken == live.RefreshToken).ToArray();
+                var matches = (exact.Length == 0 ? eligible : exact)
+                    .Where(e => email == null ? exact.Length == 1 : Same(e.Account.Email,email)).ToArray();
+                return matches is [var entry] && !entry.Account.Current ? entry : null;
+            });
+            if (match == null || ct.IsCancellationRequested || desktop.ObserveActive() != live) return;
+            lock (storage) {
+                if (revision != catalogRevision || switching.CurrentCount == 0) return;
+                Store(list => {
+                    var i = list.FindIndex(e => e.Account.Id == match.Account.Id && e.Account.DeletedAt == 0 && e.Login == match.Login);
+                    if (i < 0) throw Stale();
+                    ClearCurrent(list);
+                    list[i] = list[i] with { Account = list[i].Account with { Current = true } };
+                    return true;
+                }, true);
+            }
+        } catch (Exception ex) when (ex is AgException or IOException or UnauthorizedAccessException) {
+            // Locked keychain, signed out, unknown account or transient client write: try again later.
+        }
     }
 
     private static void ClearCurrent(List<Entry> list)

@@ -62,6 +62,70 @@ internal sealed class DesktopSidebar(string path, CancellationToken cancellation
         try { var items = JsonSerializer.Deserialize<string[]>(raw); return items?.All(x => x != null) == true ? items : null; }
         catch (JsonException) { return null; }
     }
+    private const string Sections = "sidebar-custom-sections-v3";
+
+    // Cockpit v1.6.9 restore_sections: only fill gaps in an existing native
+    // group. Neither display names nor another account's chat IDs prove membership.
+    internal static bool FillSections(JsonNode? donor, JsonNode? target, JsonObject state, JsonObject after,
+        IEnumerable<string> pins)
+    {
+        static JsonArray? Groups(JsonNode? node) => node is JsonObject { Count: 1 } buckets
+            ? Object(buckets.First().Value)["sections"] as JsonArray : null;
+        static string? GroupId(JsonNode? group) => String(Object(Object(group)["hostSectionIds"])["local"]);
+        if (Groups(donor) is not { } source || Groups(target) is not { } dest) return false;
+        var available = new Dictionary<string,JsonArray>(StringComparer.Ordinal);
+        var assigned = pins.ToHashSet(StringComparer.Ordinal);
+        var blocked = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var view in new[] { state, after }) {
+            foreach (var pin in view["pinned-project-ids"] as JsonArray ?? [])
+                if (String(pin) is { } id) assigned.Add(Project + id);
+            foreach (var host in Object(view["app-server-pending-project-deletions-by-host"]))
+                foreach (var item in Object(host.Value)) {
+                    blocked.Add(item.Key);
+                    if (String(Object(item.Value)["projectId"]) is { } id) blocked.Add(id);
+                }
+        }
+        bool IsLocal(JsonObject view, string id) {
+            if (Object(view["local-projects"])[id] is not JsonObject project || Cloud(project) ||
+                project.ContainsKey("id") && String(project["id"]) != id ||
+                (project["rootPaths"] as JsonArray ?? []).Any(root => String(root) is not { } path ||
+                    path.Split('/', '\\').Contains(".chatgpt-projects", StringComparer.OrdinalIgnoreCase))) return false;
+            return !Object(view[Map]).Any(host => String(Object(host.Value)[id]) is { } native && blocked.Contains(native));
+        }
+        foreach (var group in dest) {
+            if (Object(group)["itemKeys"] is not JsonArray items || items.Any(item => String(item) == null)) return false;
+            if (GroupId(group) is { Length: > 0 } id && !available.TryAdd(id,items)) return false;
+            foreach (var item in items) assigned.Add(String(item)!);
+        }
+        var placements = new Dictionary<string,string>(StringComparer.Ordinal);
+        foreach (var group in source) {
+            if (GroupId(group) is not { Length: > 0 } id || Object(group)["itemKeys"] is not JsonArray items) continue;
+            foreach (var item in items) {
+                if (String(item) is not { } key || !key.StartsWith(Project, StringComparison.Ordinal) || assigned.Contains(key)) continue;
+                var local = key[Project.Length..];
+                if (string.IsNullOrWhiteSpace(local) || blocked.Contains(local) || !IsLocal(state,local) || !IsLocal(after,local)) continue;
+                if (!placements.TryAdd(key,id) && placements[key] != id) assigned.Add(key);
+            }
+        }
+        var changed = false;
+        foreach (var (key,id) in placements)
+            if (!assigned.Contains(key) && available.TryGetValue(id,out var items)) {
+                items.Add(key);
+                changed = true;
+            }
+        return changed;
+    }
+
+    private void PlanSections(string source, string dest, JsonObject state, JsonObject after)
+    {
+        if (Get(db!,dest,Sections) is not { } raw || Get(db!,source,Sections) is not { } donor ||
+            Values(Get(db!,dest,Pins)) is not { } pins) return;
+        try {
+            var target = JsonNode.Parse(raw);
+            if (FillSections(JsonNode.Parse(donor),target,state,after,pins)) Plan(dest,Sections,target!.ToJsonString());
+        } catch (JsonException) { /* Leave invalid optional layouts untouched. */ }
+    }
+
     internal void PlanLayout(JsonObject state, JsonObject after, string? next, ProfileSqlite? local)
     {
         foreach (var key in state.Select(p => p.Key).Union(after.Select(p => p.Key)))
@@ -73,6 +137,7 @@ internal sealed class DesktopSidebar(string path, CancellationToken cancellation
         var source = Scope + active; var dest = Scope + next;
         var ids = Object(state["local-projects"]).Where(p => p.Value is JsonObject entry && !Cloud(entry)).Select(p => p.Key).ToHashSet();
         if (active != "signed-out" && ids.Count != 0) {
+            PlanSections(source, dest, state, after);
             if (Values(Get(db!, source, Order)) is { } from && Values(Get(db!, dest, Order)) is { } to) {
                 var fallback = (state["project-order"] as JsonArray ?? []).Select(String).OfType<string>().Select(id => Project + id);
                 var merged = MergeOrder(from.Concat(fallback), to, ids.Select(id => Project + id).ToHashSet());

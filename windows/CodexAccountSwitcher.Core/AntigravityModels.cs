@@ -50,6 +50,8 @@ internal sealed class AgCancellationException(AgCredential updated, Cancellation
 public interface IAgDesktop
 {
     Task<AgCredential> ReadLocalAsync(CancellationToken ct);
+    // A fallback file can outlive the active session. Only observe the native slot.
+    AgCredential? ObserveActive() => null;
     Task SwitchAsync(AgCredential credential, CancellationToken ct);
     Task SwitchKeepingWindowsAsync(AgCredential credential, CancellationToken ct) =>
         throw new AgException("当前桌面环境不支持保留窗口，请改用重启切换。");

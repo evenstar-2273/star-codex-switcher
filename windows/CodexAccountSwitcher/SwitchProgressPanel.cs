@@ -12,9 +12,12 @@ public sealed class SwitchProgressPanel : Grid
 {
     private readonly TextBlock title, detail, status;
     private readonly ProgressBar progress;
-    private readonly Button close, wait, immediate;
+    private readonly Button close, wait, immediate, authorize, cancelLogin;
     private readonly WrapPanel choices;
     private readonly TextBlock stages;
+    private readonly StackPanel sessions = new();
+    private readonly Action<string, string?>? decide;
+    private bool needsReview;
     private string? choiceId;
     private bool restarting;
     private bool cancelled;
@@ -26,6 +29,7 @@ public sealed class SwitchProgressPanel : Grid
     public SwitchProgressPanel(Action dismissed, Action<string, string?>? decide = null)
     {
         this.dismissed = dismissed;
+        this.decide = decide;
         autoClose.Tick += (_, _) => Dismiss();
         Unloaded += (_, _) => autoClose.Stop();
         Background = new SolidColorBrush(Color.FromArgb(150, 0, 0, 0));
@@ -44,6 +48,7 @@ public sealed class SwitchProgressPanel : Grid
         AutomationProperties.SetName(progress, "切号阶段进度"); body.Children.Add(progress);
         stages = Text("", 13, "Muted"); body.Children.Add(stages);
         status = Text("只维护本机项目和会话显示，请等待操作完成。", 14, "Muted"); body.Children.Add(status);
+        body.Children.Add(sessions);
         choices = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right, Visibility = Visibility.Collapsed };
         Button Choice(string text, string decision) {
             var button = new Button { Content = text, Padding = new Thickness(14, 9, 14, 9), Margin = new Thickness(6, 4, 0, 0) };
@@ -56,6 +61,16 @@ public sealed class SwitchProgressPanel : Grid
         immediate = Choice("立即切换", "switchNow");
         wait = Choice("等待任务完成后切换", "switchWait");
         body.Children.Add(choices);
+        Button LoginButton(string caption, string command) {
+            var button = new Button { Content = caption, Padding = new Thickness(14,9,14,9),
+                HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0,0,0,8), Visibility = Visibility.Collapsed };
+            button.SetResourceReference(StyleProperty,"ActionButton");
+            button.Click += (_,_) => decide?.Invoke(command,choiceId);
+            body.Children.Add(button);
+            return button;
+        }
+        authorize = LoginButton("重新授权并继续切号","authorizeSwitch");
+        cancelLogin = LoginButton("取消授权","cancelAdd");
         close = new Button { Content = "关闭", HorizontalAlignment = HorizontalAlignment.Right, MinWidth = 88, Padding = new Thickness(16, 9, 16, 9), Visibility = Visibility.Collapsed };
         close.SetResourceReference(StyleProperty, "ActionButton"); AutomationProperties.SetName(close, "关闭切号进度");
         close.Click += (_, _) => Dismiss(); body.Children.Add(close);
@@ -68,6 +83,8 @@ public sealed class SwitchProgressPanel : Grid
     }
     public void Begin(bool restart, bool repair = true)
     {
+        authorize.Visibility = cancelLogin.Visibility = Visibility.Collapsed;
+        sessions.Children.Clear(); needsReview = false;
         cancelled = false;
         restarting = restart;
         choiceId = null;
@@ -81,6 +98,29 @@ public sealed class SwitchProgressPanel : Grid
         status.Text = "只维护本机项目和会话显示，请等待操作完成。"; status.SetResourceReference(TextBlock.ForegroundProperty, "Muted");
         Visibility = Visibility.Visible; Focus();
     }
+    private void ShowSessions(ResumeRow[] rows, bool complete)
+    {
+        sessions.Children.Clear();
+        needsReview = false;
+        foreach (var row in rows) {
+            var line = new DockPanel { Margin = new Thickness(0,0,0,10), MinHeight = 32 };
+            if (row.CanCancel || complete && row.CanRetry) {
+                var action = new Button { Content = row.CanCancel ? "取消" : "重试", Padding = new Thickness(10,4,10,4), Margin = new Thickness(10,0,0,0) };
+                action.SetResourceReference(StyleProperty,"ActionButton");
+                AutomationProperties.SetName(action,action.Content + " " + row.Title);
+                action.Click += (_,_) => { action.IsEnabled = false; decide?.Invoke(row.CanCancel ? "resumeCancel" : "resumeRetry",row.Id); };
+                DockPanel.SetDock(action,Dock.Right); line.Children.Add(action);
+            }
+            var label = new TextBlock { Text = row.Status, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12,0,0,0) };
+            label.SetResourceReference(TextBlock.ForegroundProperty, row.Status == "已续跑" ? "Success" : "Muted");
+            DockPanel.SetDock(label,Dock.Right); line.Children.Add(label);
+            var name = new TextBlock { Text = row.Title, ToolTip = row.Title, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
+            name.SetResourceReference(TextBlock.ForegroundProperty,"Ink");
+            line.Children.Add(name); sessions.Children.Add(line);
+            needsReview |= row.CanRetry || row.Status == "结果未确认";
+        }
+    }
+
     public void Report(SwitchProgress value)
     {
         if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(new Action(() => Report(value))); return; }
@@ -89,6 +129,8 @@ public sealed class SwitchProgressPanel : Grid
         var asking = value.Activity is "prompt" or "waiting" or "countdown";
         var countdown = value.Activity == "countdown" && value.Seconds is > 0 and <= 8;
         choiceId = value.ChoiceId;
+        authorize.Visibility = value.Activity == "reauthorize" ? Visibility.Visible : Visibility.Collapsed;
+        cancelLogin.Visibility = value.Activity == "authorizing" ? Visibility.Visible : Visibility.Collapsed;
         title.Text = countdown ? "切号倒计时" : restarting ? "正在重启 Codex" : "正在切换账号";
         choices.Visibility = asking ? Visibility.Visible : Visibility.Collapsed;
         choices.IsEnabled = asking;
@@ -99,15 +141,17 @@ public sealed class SwitchProgressPanel : Grid
         if (value.Notice != null) notice = value.Notice;
         progress.IsIndeterminate = false;
         progress.Value = countdown ? value.Seconds!.Value * 12.5 : value.Percent;
+        if (value.Sessions != null) ShowSessions(value.Sessions,value.Percent == 100);
         detail.Text = value.Message;
     }
     public void Finish(string? error)
     {
         autoClose.Stop();
+        cancelLogin.Visibility = Visibility.Collapsed;
         running = false; progress.IsIndeterminate = false; close.Visibility = Visibility.Visible;
         choices.Visibility = Visibility.Collapsed;
         if (cancelled) { Dismiss(); return; }
-        if (error == null) { progress.Value = 100; title.Text = "操作完成"; detail.Text = "Codex 已启动"; status.Text = notice ?? "本地项目与会话显示检查已完成。"; status.SetResourceReference(TextBlock.ForegroundProperty, notice == null ? "Success" : "Warning"); autoClose.Start(); }
+        if (error == null) { progress.Value = 100; title.Text = "操作完成"; detail.Text = "Codex 已启动"; status.Text = notice ?? "本地项目与会话显示检查已完成。"; status.SetResourceReference(TextBlock.ForegroundProperty, notice == null ? "Success" : "Warning"); if (!needsReview) autoClose.Start(); }
         else { title.Text = "操作未完成"; detail.Text = "请查看下面的处理结果"; status.Text = error; status.SetResourceReference(TextBlock.ForegroundProperty, "Danger"); }
         close.Focus();
     }

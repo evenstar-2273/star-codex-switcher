@@ -4,6 +4,8 @@ using System.Text.Json;
 
 namespace CodexAccountSwitcher.Core;
 
+internal sealed class LoginExpiredException() : IOException("账号的登录凭据已失效（401）。请重新授权，或导入有效的完整账号凭据。 / Login rejected; reauthorize this account.");
+
 public interface ILoginValidator
 {
     Task ValidateAsync(LoginCredential credential, CancellationToken cancellationToken);
@@ -27,7 +29,7 @@ public sealed class OnlineLoginValidator : ILoginValidator, IDisposable
         try {
             using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
             if (response.StatusCode == HttpStatusCode.Unauthorized)
-                throw new IOException("账号的登录凭据已失效（401）。请重新授权，或导入有效的完整账号凭据。 / Login rejected; reauthorize this account.");
+                throw new LoginExpiredException();
             if (response.StatusCode == HttpStatusCode.Forbidden)
                 throw new IOException("登录验证被拒绝（403）。请检查代理、网络或账号权限；此次不切换。 / Login validation forbidden.");
             if (!response.IsSuccessStatusCode)

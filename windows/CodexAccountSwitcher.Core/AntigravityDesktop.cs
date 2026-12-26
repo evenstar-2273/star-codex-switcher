@@ -77,6 +77,14 @@ public sealed class AntigravityDesktop : IAgDesktop
         } catch (JsonException) { throw new AgException(invalid); }
     }
 
+    public AgCredential? ObserveActive()
+    {
+        var data = host.ObserveActive(directory);
+        if (data == null) return null;
+        try { return ParseCredential(data); }
+        finally { CryptographicOperations.ZeroMemory(data); }
+    }
+
     public async Task<AgCredential> ReadLocalAsync(CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
@@ -201,6 +209,7 @@ internal interface IAgDesktopHost : IDesktopOperations
 {
     bool FileLoginOnly { get; }
     byte[]? ReadLocal(string directory) => null;
+    byte[]? ObserveActive(string directory) => ReadLocal(directory);
     void Prepare(string directory, byte[] payload, string email);
     Task<Func<Task<bool>>?> CaptureReloadAsync(CancellationToken ct) =>
         throw new AgException("无法确认后台服务，请改用重启切换。");

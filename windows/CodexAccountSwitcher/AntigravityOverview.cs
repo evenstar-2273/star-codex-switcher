@@ -71,10 +71,28 @@ public sealed partial class MainWindow
         platformRail.Child = Box(choices, "ListSurface", 16);
     }
 
+    private bool observingAg;
+    private async Task ObserveAgAsync()
+    {
+        if (observingAg || !agLoaded || page != "antigravity" || closingForExit || !IsVisible ||
+            agOperation != null || agRequests.Count != 0 || agAccounts.Length == 0) return;
+        var before = agAccounts;
+        observingAg = true;
+        try {
+            var result = await AgManager.ExecuteAsync("syncActive",ct:agLifetime.Token);
+            if (before != agAccounts || agOperation != null || page != "antigravity" ||
+                before.FirstOrDefault(a => a.Current)?.Id == result.Accounts.FirstOrDefault(a => a.Current)?.Id) return;
+            AgApply(result);
+            AgRender();
+        } catch (Exception ex) when (ex is OperationCanceledException or AgException) { }
+        finally { observingAg = false; }
+    }
+
     private async Task AgReload()
     {
         if (agOperation != null || agRequests.Count != 0) return;
         await AgRun("list");
+        await ObserveAgAsync();
         if (page == "antigravity" && agLoaded && agAccounts.Any(a => a.DeletedAt == 0 && !a.NeedsAuth &&
             now().ToUnixTimeSeconds() - a.UpdatedAt >= 300)) {
             await AgRun("refresh", agAccounts.Where(a => a.DeletedAt == 0 && !a.NeedsAuth &&

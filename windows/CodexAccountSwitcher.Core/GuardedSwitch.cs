@@ -14,6 +14,7 @@ public sealed class GuardedSwitch(string targetHome, string activeHome, ILoginVa
     private string? targetAccount;
     private bool handoffPrepared;
     private SessionVisibilityRepair? repair;
+    public bool RequiresAuthorization { get; private set; }
     public bool CloseAttempted { get; private set; }
     public bool OpenSucceeded { get; private set; }
     internal (string Account, string Email)? LaunchedLogin { get; private set; }
@@ -24,7 +25,8 @@ public sealed class GuardedSwitch(string targetHome, string activeHome, ILoginVa
         CheckStorageConfiguration(activeHome);
         var targetPath = Path.Combine(targetHome, "auth.json");
         var target = LoginCredential.Read(targetPath);
-        await validator.ValidateAsync(target, cancellationToken);
+        try { await validator.ValidateAsync(target, cancellationToken); }
+        catch (LoginExpiredException) { RequiresAuthorization = true; throw; }
         if (beforeClose != null) await beforeClose(cancellationToken);
         if (!CryptographicOperations.FixedTimeEquals(SHA256.HashData(target.Bytes), SHA256.HashData(LoginCredential.Read(targetPath).Bytes)))
             throw new IOException("验证期间账号凭据发生变化，请重试。 / Credentials changed during validation.");

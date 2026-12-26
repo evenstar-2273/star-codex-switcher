@@ -96,7 +96,11 @@ public sealed partial class MainWindow : Window
         SetResourceReference(BackgroundProperty, "Surface"); WindowStartupLocation = WindowStartupLocation.CenterScreen;
         scroll.SetResourceReference(BackgroundProperty, "Surface");
         switchProgress = new SwitchProgressPanel(() => { scroll.IsEnabled = true; Render(); },
-            (decision, choiceId) => _ = client.CommandAsync(decision, language: choiceId));
+            (decision, choiceId) => {
+                if (decision == "authorizeSwitch" && Guid.TryParse(choiceId, out var account)) _ = Run(decision,account);
+                else if (decision == "resumeRetry") _ = Run(decision,State.ActiveAccountID,language:choiceId);
+                else _ = client.CommandAsync(decision, language: choiceId);
+            });
         var workspace = new DockPanel();
         workspace.Children.Add(platformRail); workspace.Children.Add(scroll);
         surface.Children.Add(workspace); surface.Children.Add(updateOverlay); surface.Children.Add(switchProgress); Content = surface;
@@ -117,7 +121,11 @@ public sealed partial class MainWindow : Window
             else if (page is "accounts" or "resetQuota") Render();
         }; presentationTimer.Start();
         client.Changed += OnClientChanged; this.native.Changed += Render;
-        Activated += (_, _) => EvaluateUpdatePrompt();
+        var activeSync = new DispatcherTimer { Interval = TimeSpan.FromSeconds(10) };
+        activeSync.Tick += (_, _) => _ = ObserveAgAsync();
+        activeSync.Start();
+        Closed += (_, _) => activeSync.Stop();
+        Activated += (_, _) => { EvaluateUpdatePrompt(); _ = ObserveAgAsync(); };
         IsVisibleChanged += (_, _) => EvaluateUpdatePrompt();
         StateChanged += (_, _) => EvaluateUpdatePrompt();
         PreviewKeyDown += (_, e) => { if (e.Key == Key.Escape && !IsBusy && page is not ("accounts" or "antigravity")) { Navigate("accounts"); e.Handled = true; } };
@@ -164,11 +172,11 @@ public sealed partial class MainWindow : Window
     }
     private void OnSwitchProgress(SwitchProgress progress) {
         if (!switching) return;
-        if (progress.Percent == 100) switchCompleted = true;
+        if (progress.Percent == 100 || progress.Activity == "cancelled") switchCompleted = true;
         switchProgress.Report(progress);
     }
     private async Task Run(string command, Guid? id = null, bool? value = null, string? language = null) {
-        if (command is "switch" or "restart") {
+        if (command is "switch" or "restart" or "authorizeSwitch" or "resumeRetry") {
             if (IsBusy || State.IsAddingAccount || id == null || closingForExit) return;
             switching = true; switchCompleted = false; localError = null; scroll.IsEnabled = false; switchProgress.Begin(command == "restart", State.Settings.AutomaticSessionRepair); Render();
             try { await client.CommandAsync(command, id, value, language); }
@@ -875,13 +883,13 @@ public sealed partial class MainWindow : Window
             Row(switchingOptions, "切号后自动续跑", "\uE768",
                 Toggle("切号后自动续跑", State.Settings.ResumeInterruptedTasks, value => _ = Run("resumeInterruptedTasks", value: value)),
                 "使用新账号，在本次切号中断的主会话中发送一次继续指令。跳过已结束、等待审批或等待输入的任务。");
-        if (State.Settings.ResumeInterruptedTasks)
+        if (State.Settings.LiveTaskDetection)
             Row(switchingOptions, "低额度时自动切号", "\uE8AB",
                 Toggle("低额度时自动切号", State.Settings.AutoSwitchLowQuota, value => _ = Run("autoSwitchLowQuota", value: value)),
                 "刷新全部账号后，任一窗口剩余额度达到阈值时，选择所有窗口都高于各自阈值的账号。仅在 Codex 已连接时生效。");
         if (State.Settings.AutoSwitchLowQuota)
             Row(switchingOptions, "自动切号规则", "\uE8CB", Button("配置规则", SwitchRulesDialog),
-                "分别设置短周期和每周额度阈值，按套餐、到期日、剩余额度或重置卡排序。");
+                "设置参与账号、运行任务时的切换方式、额度阈值和选号优先级。");
         if (State.Settings.LiveTaskDetection)
             Row(switchingOptions, "原账号额度恢复后续跑", "\uE777", Button("选择会话", QuotaWatchDialog),
                 State.Settings.Recovery?.Status ?? "仅对当前账号指定的主会话生效。识别到任务因额度用尽而失败后，等待原账号恢复再继续。");

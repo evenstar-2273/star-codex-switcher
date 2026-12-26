@@ -1,5 +1,5 @@
-// Runs only in the local Codex desktop window. Return task identifiers and
-// state, never chat content, credentials, or the rest of the RPC response.
+// Runs only in the local Codex desktop window. Return task identifiers, optional
+// display names and state, never chat bodies, credentials, or the rest of the RPC response.
 (async function codexTasks(operation) {
     if (location.protocol !== "app:" || location.host !== "-" || location.pathname !== "/index.html") return null;
     const uuid = value => typeof value === "string" && /^[\da-f]{8}(-[\da-f]{4}){3}-[\da-f]{12}$/i.test(value);
@@ -101,7 +101,7 @@
                         const state = classify(thread);
                         if (!state || tasks.has(threadId)) { unstable = true; return; }
                         if (state === "idle") return;
-                        const task = { threadId, waiting: state === "waiting", child: child(thread), turn: null };
+                        const task = { threadId, name: typeof thread.name === "string" ? thread.name.slice(0, 80) : null, waiting: state === "waiting", child: child(thread), turn: null };
                         if (!task.waiting) {
                             const turn = await latest(threadId);
                             const current = classify(await read(threadId));

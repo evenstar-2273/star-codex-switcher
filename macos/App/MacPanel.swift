@@ -206,7 +206,7 @@ struct MacPanel: View {
             if model.state.settings.liveTaskDetection {
                 Toggle("切号后自动续跑", isOn: Binding(get: { model.state.settings.resumeInterruptedTasks }, set: { model.run("resumeInterruptedTasks", value: $0) })).disabled(model.foreground)
                 Text("使用新账号，仅向本次切号中断的主会话发送一次继续指令。跳过已结束、等待审批或输入的任务。").font(.caption).foregroundStyle(.secondary)
-                if model.state.settings.resumeInterruptedTasks {
+                Group {
                     Toggle("低额度时自动切号", isOn: Binding(get: { model.state.settings.autoSwitchLowQuota }, set: { model.run("autoSwitchLowQuota", value: $0) })).disabled(model.foreground)
                     Text("刷新全部账号后，任一额度达到阈值时，选择各项均高于各自阈值的账号。仅在 Codex 已连接时生效。").font(.caption).foregroundStyle(.secondary)
                     if model.state.settings.autoSwitchLowQuota { MacSwitchRules(model: model) }
@@ -251,6 +251,20 @@ private struct MacSwitchRules: View {
     var body: some View {
         DisclosureGroup("自动切号规则") {
             VStack(alignment: .leading, spacing: 10) {
+                Toggle("有任务运行时也允许自动切号", isOn: $policy.whileRunning)
+                Text("默认仅在空闲时切换。开启后倒计时 8 秒，可取消或等待。未开启自动续跑时，任务可能中断。").font(.caption).foregroundStyle(.secondary)
+                Toggle("仅限勾选的账号", isOn: Binding(get: { policy.accountIds != nil }, set: { policy.accountIds = $0 ? [] : nil }))
+                if policy.accountIds != nil {
+                    Text("仅在所选账号之间自动切换，至少选择两个。").font(.caption).foregroundStyle(.secondary)
+                    ForEach(model.state.accounts) { row in
+                        Toggle(row.profile.email ?? row.profile.displayName, isOn: Binding(get: {
+                            policy.accountIds?.contains(row.id) == true
+                        }, set: { on in
+                            policy.accountIds?.removeAll { $0 == row.id }
+                            if on { policy.accountIds?.append(row.id) }
+                        })).padding(.leading, 12)
+                    }
+                }
                 Text("全局阈值").bold()
                 limits($policy.short, $policy.week)
                 Text("独立阈值").bold()
@@ -298,6 +312,7 @@ private struct MacSwitchRules: View {
         })
     }
     private func save() {
+        if let ids = policy.accountIds, ids.count < 2 { feedback = "请至少勾选两个参与自动切号的账号。"; return }
         policy.rules = order.filter { !$0.isEmpty }
         policy.plans = plans.lowercased().split(whereSeparator: { $0 == "," || $0 == "，" || $0.isWhitespace }).map(String.init)
         guard Set(policy.rules).count == policy.rules.count, Set(policy.plans).count == policy.plans.count,

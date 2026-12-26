@@ -12,7 +12,10 @@ internal static class NativeAuthorizationChecks
     {
         try {
             await BrowserAsync();
-            if (host != null) await HostAsync(Path.GetFullPath(host));
+            if (host != null) {
+                await HostAsync(Path.GetFullPath(host));
+                await SwitchRecoveryAsync(Path.GetFullPath(host));
+            }
             Console.WriteLine($"PASS: {assertions} native authorization assertions; no CLI, state/PKCE, cancellation, reuse, reauthorization and local deletion.");
             return 0;
         } catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
@@ -151,8 +154,65 @@ internal static class NativeAuthorizationChecks
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
         while (!condition()) await Task.Delay(10, timeout.Token);
     }
+    private sealed class RejectOnce : ILoginValidator {
+        private bool expired = true;
+        public Task ValidateAsync(LoginCredential login, CancellationToken ct) {
+            if (expired) { expired = false; throw new LoginExpiredException(); }
+            return Task.CompletedTask;
+        }
+    }
+
+    private static async Task SwitchRecoveryAsync(string host)
+    {
+        var root = Path.Combine(Path.GetTempPath(),"switch-auth-" + Guid.NewGuid());
+        var data = Path.Combine(root,"data"); var active = Path.Combine(root,"active");
+        Directory.CreateDirectory(active); Directory.CreateDirectory(data);
+        try {
+            AccountImport.Commit(data, active, [GuardedChecks.Credential("native-test")]);
+            var desktop = new Desktop(); var handler = new TokenHandler(); var quota = new QuotaHandler();
+            using var credits = new OfficialResetCredits(new CreditsHandler());
+            bool allow = false;
+            GuardedAccountClient? service = null;
+            IAccountRuntime CreateHost() => new GuardedAccountClient.HostedRuntime(
+                new CoreClient(host,data,active,service!, (uri,cancellation) => {
+                    handler.Challenge = BrowserAuthorization.Query(uri.Query)["code_challenge"];
+                    if (allow) _ = Task.Run(() => Callback(uri));
+                    return Task.CompletedTask;
+                },storageRootsResolved:true,nativeAccountApi:true) {
+                    AuthorizationFactory = () => new BrowserAuthorization(handler,0),
+                    NativeUsageFactory = () => new OfficialUsageReader(quota),
+                    NativeCreditsFactory = () => new OfficialResetCredits(new CreditsHandler())
+                });
+            await using var client = new GuardedAccountClient(data,active,CreateHost,credits,
+                (_,_) => Task.FromResult(new Usage(80,DateTimeOffset.UtcNow.AddDays(1),75,DateTimeOffset.UtcNow.AddHours(1))),
+                new RejectOnce(),desktop:desktop);
+            service = client;
+            await client.InitializeAsync();
+            var target = client.State.Accounts.Single().Profile.Id;
+            var steps = new System.Collections.Concurrent.ConcurrentQueue<SwitchProgress>();
+            client.SwitchProgressChanged += steps.Enqueue;
+            await client.CommandAsync("switch",target);
+            Check(steps.Last().Activity == "reauthorize" && desktop.Opened == 0,"Expired switch must offer recovery before closing.");
+            var pending = client.CommandAsync("authorizeSwitch",target);
+            await Until(() => steps.Last().Activity == "authorizing");
+            await client.CommandAsync("cancelAdd").WaitAsync(TimeSpan.FromSeconds(10));
+            await pending.WaitAsync(TimeSpan.FromSeconds(10));
+            Check(desktop.Opened == 0 && !File.Exists(Path.Combine(active,"auth.json")), "Cancel authorization never switches.");
+            allow = true;
+            handler.Account = "wrong-workspace";
+            await client.CommandAsync("authorizeSwitch",target).WaitAsync(TimeSpan.FromSeconds(12));
+            Check(desktop.Opened == 0 && client.State.Error != null && !File.Exists(Path.Combine(active,"auth.json")),
+                "A different workspace cannot continue a switch.");
+            handler.Account = "native-test";
+            await client.CommandAsync("authorizeSwitch",target).WaitAsync(TimeSpan.FromSeconds(12));
+            Check(client.State.Error == null && client.State.ActiveAccountID == target && desktop.Opened == 1 &&
+                steps.Last().Percent == 100, "Same account reauthorization must complete the original switch exactly once: " + client.State.Error);
+        } finally { SecureFiles.DeleteOwnedDirectory(Path.GetTempPath(),root); }
+    }
+
     private sealed class TokenHandler : HttpMessageHandler
     {
+        public string Account = "native-test";
         public string? Challenge; public int Calls, RefreshCalls;
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
@@ -160,7 +220,7 @@ internal static class NativeAuthorizationChecks
             var fields = BrowserAuthorization.Query(await request.Content!.ReadAsStringAsync(ct));
             if (fields["grant_type"] == "refresh_token") RefreshCalls++;
             else Check(BrowserAuthorization.Base64Url(SHA256.HashData(Encoding.ASCII.GetBytes(fields["code_verifier"]))) == Challenge, "PKCE verifier matches the browser challenge.");
-            using var doc = JsonDocument.Parse(GuardedChecks.Credential("native-test").Bytes);
+            using var doc = JsonDocument.Parse(GuardedChecks.Credential(Account).Bytes);
             return new(HttpStatusCode.OK) { Content = new StringContent(doc.RootElement.GetProperty("tokens").GetRawText()) };
         }
         protected override void Dispose(bool disposing) { }

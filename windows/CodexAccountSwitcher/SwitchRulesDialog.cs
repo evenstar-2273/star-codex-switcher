@@ -48,6 +48,24 @@ public sealed partial class MainWindow
             panel.Children.Add(line);
             return (a,b,check);
         }
+        Label("切换时机");
+        var running = new CheckBox { Content = Text("有任务运行时也允许自动切号",14), IsChecked = policy.WhileRunning };
+        panel.Children.Add(running);
+        AgHint(panel, "默认仅在空闲时切换。开启后倒计时 8 秒，可取消或等待。未开启自动续跑时，任务可能中断。");
+        Label("参与账号");
+        var limited = new CheckBox { Content = Text("仅限勾选的账号",14), IsChecked = policy.AccountIds != null };
+        panel.Children.Add(limited);
+        AgHint(panel,"仅在所选账号之间自动切换，至少选择两个。未开启限制时包含所有账号。");
+        var included = new Dictionary<Guid,CheckBox>();
+        var scope = new StackPanel { Margin = new Thickness(14,0,0,8) };
+        foreach (var row in accounts) {
+            var item = new CheckBox { Content = Text(row.Profile.Email ?? row.Profile.DisplayName,14),
+                IsChecked = policy.AccountIds?.Contains(row.Profile.Id) == true, Margin = new Thickness(0,3,0,3) };
+            included.Add(row.Profile.Id,item); scope.Children.Add(item);
+        }
+        void UpdateScope() => scope.Visibility = limited.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+        limited.Click += (_,_) => UpdateScope();
+        UpdateScope(); panel.Children.Add(scope);
         Label("全局阈值");
         var global = Pair("全局",policy.Short,policy.Week);
         Label("切号优先级");
@@ -91,7 +109,10 @@ public sealed partial class MainWindow
             var rank = plans.Text.ToLowerInvariant().Split([',','，',' '],StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
             var rules = new SwitchPolicy(Value(global.Short), Value(global.Week),
                 individual.Where(i => i.Custom.IsChecked == true).Select(i => new AccountLimit(i.Id,Value(i.Short),Value(i.Week))).ToArray(),
-                selected,rank,credit.SelectedIndex == 1);
+                selected,rank,credit.SelectedIndex == 1,
+                limited.IsChecked == true ? included.Where(pair => pair.Value.IsChecked == true).Select(pair => pair.Key).ToArray() : null,
+                running.IsChecked == true);
+            if (rules.AccountIds is { Length: < 2 }) { status.Text = "请至少勾选两个参与自动切号的账号。"; return; }
             if (selected.Distinct().Count() != selected.Length) { status.Text = "同一优先条件只能选一次。"; return; }
             if (rank.Length == 0 || rank.Any(p => !SwitchPolicy.Default.Plans.Contains(p)) || rank.Distinct().Count() != rank.Length) {
                 status.Text = "请检查套餐名称，不能重复或留空。"; return;

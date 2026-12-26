@@ -45,7 +45,14 @@ internal static class SwitchProgressChecks
                 Check(client.Decision == "switchWait" && client.ChoiceId == "fixture", "Wait click addresses only the active countdown.");
                 client.Report(new(8, "正在等待 Codex 空闲…", Activity: "waiting")); Pump();
                 Check(All<Button>(panel).Count(b => b.IsVisible && b.IsEnabled) == 2, "Cancel and proceed stay available while waiting.");
-                client.Report(new(58, "正在恢复本地项目分组…")); Pump();
+                client.Report(new(0,"请重新授权。",Activity:"reauthorize",ChoiceId:Guid.NewGuid().ToString())); Pump();
+                Check(All<Button>(panel).Any(b => b.IsVisible && (string)b.Content == "重新授权并继续切号"), "Reauthorize switch action");
+                client.Report(new(95,"正在核对中断的会话…",Sessions:[
+                    new("one","项目会话一","等待就绪",true,false), new("two","项目会话二","已续跑",false,false)])); Pump();
+                Check(All<TextBlock>(panel).Any(b => b.Text == "已续跑") && All<Button>(panel).Count(b => b.IsVisible) == 1,
+                    "Only pending rows can be cancelled");
+                Capture(window,Path.Combine(output,dark ? "sessions-dark.png" : "sessions-light.png"));
+                client.Report(new(58, "正在恢复本地项目分组…", Sessions:[])); Pump();
                 Check(All<TextBlock>(panel).Any(text => text.Text == "正在恢复本地项目分组…") && All<ProgressBar>(panel).Single().Value == 58, "Actual backend progress reaches the popup");
                 Check(All<Border>(panel).Any(border => border.Background is SolidColorBrush brush && brush.Color.A == 255), "Popup has opaque themed surface over dimmed owner");
                 Capture(window, Path.Combine(output, dark ? "switch-progress-dark.png" : "switch-progress-light-narrow.png"));

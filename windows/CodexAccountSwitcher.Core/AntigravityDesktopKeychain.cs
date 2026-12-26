@@ -24,7 +24,7 @@ internal static class AntigravityDesktopKeychain
     [DllImport(Core)] private static extern nint CFDataGetLength(nint value);
     [DllImport(Core)] private static extern nint CFDataGetBytePtr(nint value);
 
-    internal static byte[]? Read()
+    internal static byte[]? Read(bool silent = false)
     {
         var owned = new Stack<nint>();
         nint Keep(nint value) {
@@ -43,6 +43,7 @@ internal static class AntigravityDesktopKeychain
             CFDictionarySetValue(query, Key("kSecAttrService"), service);
             CFDictionarySetValue(query, Key("kSecAttrAccount"), account);
             CFDictionarySetValue(query, Key("kSecReturnData"), Marshal.ReadIntPtr(NativeLibrary.GetExport(core, "kCFBooleanTrue")));
+            if (silent) CFDictionarySetValue(query, Key("kSecUseAuthenticationUI"), Key("kSecUseAuthenticationUIFail"));
             var status = SecItemCopyMatching(query, out var data);
             if (status == ItemNotFound) return null;
             if (status != 0) throw new AgException($"无法读取 Antigravity 登录信息，请检查钥匙串权限（错误 {status}）。");

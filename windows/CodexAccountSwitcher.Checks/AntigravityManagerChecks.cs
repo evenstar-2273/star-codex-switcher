@@ -29,6 +29,8 @@ internal static class AntigravityManagerChecks
     private sealed class FakeDesktop : IAgDesktop
     {
         public int Attempts;
+        public Func<AgCredential?> Observe = () => null;
+        public AgCredential? ObserveActive() => Observe();
         public int Kept;
         public Task SwitchKeepingWindowsAsync(AgCredential credential, CancellationToken ct)
         {
@@ -209,12 +211,24 @@ internal static class AntigravityManagerChecks
         var recovered = await manager.ExecuteAsync("authorizeSwitch", [second], "keep");
         Check(desktop.Attempts == beforeRetry + 1 && desktop.Kept == 1 && Row(recovered, Second).Current &&
             recovered.RefreshIds?.Single() == second, "授权成功只按原方式切换一次。");
+        var beforeSync = desktop.Attempts;
+        desktop.Observe = () => Login(First, "external");
+        Check(Row(await manager.ExecuteAsync("syncActive")).Current && desktop.Attempts == beforeSync, "外部登录只同步当前标记");
+        int probes = 0;
+        desktop.Observe = () => ++probes == 1 ? network.Authorized : Login(First);
+        Check(Row(await manager.ExecuteAsync("syncActive")).Current && probes == 2, "读取期间外部换号不能覆盖标记");
+        desktop.Observe = () => Login("unknown@example.invalid","unknown");
+        Check(Row(await manager.ExecuteAsync("syncActive")).Current, "未保存账号不匹配");
+        desktop.Observe = () => network.Authorized with { Email = "" };
+        Check(Row(await manager.ExecuteAsync("syncActive"),Second).Current, "没有邮箱也能唯一匹配已授权账号");
+        desktop.Observe = () => Login(First, "external");
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var finish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         network.Validate = async login => { started.SetResult(); await finish.Task.WaitAsync(Timeout); return login; };
         var switching = manager.ExecuteAsync("switch", [first]);
         await started.Task.WaitAsync(Timeout);
         try {
+            Check(Row(await manager.ExecuteAsync("syncActive"),Second).Current,"内部切号进行中跳过外部同步");
             await Reject(manager.ExecuteAsync("switch", [second]), "不应同时启动两次切换。");
             await Reject(manager.ExecuteAsync("delete", [first]), "切换中的目标不能移入回收站。");
         } finally { finish.TrySetResult(); }

@@ -153,12 +153,25 @@ final class MacModel: ObservableObject {
         refreshSavedAccounts(reply.savedRefreshTargets(for: action))
         return reply.content
     }
+    private var observingAg = false
+    func observeAg() async {
+        guard !observingAg, showAntigravity, ready, !foreground, !agAccounts.isEmpty, agRefreshes.isEmpty else { return }
+        observingAg = true
+        defer { observingAg = false }
+        let previous = agAccounts.first(where: \.current)?.id
+        guard let result = try? await send(["command":"antigravity", "action":"syncActive", "ids":[String]()]),
+              let accounts = result.accounts, !foreground, showAntigravity, agRefreshes.isEmpty,
+              previous == agAccounts.first(where: \.current)?.id,
+              previous != accounts.first(where: \.current)?.id else { return }
+        agAccounts = accounts
+    }
+
     func run(_ command: String, account: UUID? = nil, text: String? = nil, value: Bool? = nil) {
         Task {
-            let handoff = command == "switch" || command == "restart"
+            let handoff = command == "switch" || command == "restart" || command == "authorizeSwitch" || command == "resumeRetry"
             do {
                 _ = try await request(command, account: account, text: text, value: value)
-                if handoff && progress?.percent != 100 { progress = nil }
+                if handoff && progress?.percent != 100 && progress?.activity != "reauthorize" { progress = nil }
             } catch {
                 if handoff { progress = nil }
                 self.error = error.localizedDescription
@@ -211,7 +224,7 @@ final class MacModel: ObservableObject {
             case "progress":
                 progressDismissal?.cancel(); progress = try decode(message["progress"]!, as: MacProgress.self)
                 if progress?.activity == "cancelled" { progress = nil; return }
-                if progress?.percent == 100 { progressDismissal = Task { try? await Task.sleep(for: .milliseconds(2500)); if !Task.isCancelled { progress = nil } } }
+                if progress?.percent == 100 && progress?.needsReview != true { progressDismissal = Task { try? await Task.sleep(for: .milliseconds(2500)); if !Task.isCancelled { progress = nil } } }
             case "platform":
                 guard let id = message["id"] as? Int, let method = message["method"] as? String else { return }
                 Task {

@@ -93,7 +93,7 @@ private struct CodexDialogs: ViewModifier {
         }
         .sheet(isPresented: Binding(get: { model.progress != nil }, set: { if !$0 && model.progress?.percent == 100 { model.progress = nil } })) {
             if let progress = model.progress { VStack(alignment: .leading, spacing: 22) {
-                Text(progress.percent == 100 ? "操作完成" : progress.activity == "countdown" ? "切号倒计时" : "正在切换账号").font(.title.bold())
+                Text(progress.title).font(.title.bold())
                 Text(progress.message)
                 ProgressView(value: progress.seconds.map { Double($0) * 12.5 } ?? Double(progress.percent), total: 100)
                 Text(model.state.settings.automaticSessionRepair ? "检查任务 → 验证账号 → 关闭 Codex → 恢复项目 → 修复会话 → 启动" : "检查任务 → 验证账号 → 关闭 Codex → 启动").font(.caption).foregroundStyle(.secondary)
@@ -107,6 +107,20 @@ private struct CodexDialogs: ViewModifier {
                             Button(progress.disconnected == true ? "等待 Codex 退出" : "等待任务完成后继续") { model.run("switchWait", text: progress.choiceId) }.buttonStyle(.borderedProminent)
                         }
                     }
+                }
+                if progress.activity == "reauthorize", let id = UUID(uuidString: progress.choiceId ?? "") {
+                    HStack {
+                        Button("取消") { model.progress = nil }
+                        Spacer()
+                        Button("重新授权并继续切号") { model.run("authorizeSwitch", account:id) }
+                            .buttonStyle(.borderedProminent).disabled(model.foreground)
+                    }
+                }
+                if progress.activity == "authorizing" {
+                    Button("取消授权") { model.run("cancelAdd") }
+                }
+                if let rows = progress.sessions, !rows.isEmpty {
+                    MacResumeRows(model: model, rows: rows, complete: progress.percent == 100)
                 }
                 if let notice = progress.notice { Text(notice).foregroundStyle(.orange) }
                 if progress.percent == 100 { HStack { Spacer(); Button("关闭") { model.progress = nil } } }
@@ -191,5 +205,29 @@ private struct MacUpdateNotice: View {
             HStack { Label("发现新版本 \(version)", systemImage: "sparkles"); Spacer(); Button("查看更新") { updater.checkForUpdates() }.disabled(updater.accountOperationInProgress || updater.isInstalling) }
                 .padding(12).background(.blue.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
         }
+    }
+}
+
+private struct MacResumeRows: View {
+    @ObservedObject var model: MacModel
+    let rows: [MacResumeRow]
+    let complete: Bool
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(rows) { row in
+                    HStack {
+                        Text(row.title).lineLimit(1).help(row.title)
+                        Spacer()
+                        Text(row.status).foregroundStyle(.secondary)
+                        if row.canCancel {
+                            Button("取消") { model.run("resumeCancel", text: row.id) }
+                        } else if complete && row.canRetry {
+                            Button("重试") { model.run("resumeRetry", text: row.id) }.disabled(model.foreground)
+                        }
+                    }.frame(minHeight: 30)
+                }
+            }
+        }.frame(height: min(180, CGFloat(rows.count) * 38))
     }
 }

@@ -8,7 +8,8 @@ using System.Text.RegularExpressions;
 namespace CodexAccountSwitcher.Core;
 
 public sealed record SwitchProgress(int Percent, string Message, string? Notice = null, string? Activity = null,
-    string? ChoiceId = null, int? Seconds = null, string? Hint = null, bool Disconnected = false);
+    string? ChoiceId = null, int? Seconds = null, string? Hint = null, bool Disconnected = false,
+    ResumeRow[]? Sessions = null);
 public interface ISwitchProgressSource { event Action<SwitchProgress>? SwitchProgressChanged; }
 
 // Local launch maintenance. Apply only after Desktop stops and target

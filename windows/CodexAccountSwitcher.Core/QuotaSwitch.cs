@@ -1,10 +1,14 @@
 namespace CodexAccountSwitcher.Core;
 
 public sealed record AccountLimit(Guid Id, int Short, int Week);
-public sealed record SwitchPolicy(int Short, int Week, AccountLimit[] Overrides, string[] Rules, string[] Plans, bool WithoutCreditFirst)
+public sealed record SwitchPolicy(int Short, int Week, AccountLimit[] Overrides, string[] Rules, string[] Plans, bool WithoutCreditFirst,
+    Guid[]? AccountIds = null, bool WhileRunning = false)
 {
     public static SwitchPolicy Default => new(20, 20, [], [], ["pro","plus","go","team","business","enterprise","edu","free"], false);
+    // Null follows the full account list. Empty is an explicit selection of nobody.
+    public bool Includes(Guid id) => AccountIds == null || AccountIds.Contains(id);
     internal bool Valid() => Short is >= 0 and <= 100 && Week is >= 0 and <= 100 &&
+        (AccountIds == null || !AccountIds.Contains(Guid.Empty) && AccountIds.Distinct().Count() == AccountIds.Length) &&
         Overrides != null && Overrides.All(v => v != null && v.Id != Guid.Empty && v.Short is >= 0 and <= 100 && v.Week is >= 0 and <= 100) &&
         Overrides.DistinctBy(v => v.Id).Count() == Overrides.Length &&
         Rules != null && Rules.All(k => k is "plan" or "expiry" or "remaining" or "credit") && Rules.Distinct().Count() == Rules.Length &&
@@ -41,10 +45,10 @@ internal sealed record QuotaSwitch(Guid From, Guid To, string Ticket, DateTimeOf
     {
         if (!state.ActiveIdentityConfirmed || state.ActiveAccountID is not Guid from ||
             state.IsAddingAccount || state.IsMutating || state.Error != null || !state.Settings.AutoSwitchLowQuota ||
-            !state.Settings.ResumeInterruptedTasks || !state.Settings.LiveTaskDetection) return null;
+            !state.Settings.LiveTaskDetection) return null;
         var policy = state.Settings.SwitchPolicy ?? SwitchPolicy.Default;
-        if (!policy.Valid()) return null;
-        var eligible = state.Accounts.Where(row => row.UsageError == null)
+        if (!policy.Valid() || !policy.Includes(from)) return null;
+        var eligible = state.Accounts.Where(row => policy.Includes(row.Profile.Id) && row.UsageError == null)
             .Select(row => Measure(row.Profile.Id, fresh(row.Profile.Id), now, policy, row, lastUsed?.GetValueOrDefault(row.Profile.Id) ?? 0))
             .OfType<Candidate>().ToArray();
         if (eligible.FirstOrDefault(row => row.Id == from)?.Margin is not <= 0) return null;

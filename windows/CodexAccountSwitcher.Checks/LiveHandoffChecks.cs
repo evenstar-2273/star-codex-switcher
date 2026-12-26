@@ -64,7 +64,7 @@ internal sealed class LiveHandoffChecks : ICodexDesktop, ILoginValidator, IReset
         Check(fixture.quotaResumes == 1 && fixture.closes == 0, "Quota recovery must not switch or duplicate messages");
         await client.CommandAsync("quotaRecovery",active);
         Check(client.State.Settings.Recovery == null, "Disabling quota recovery removes the binding");
-        var policy = SwitchPolicy.Default with { Week=15, Overrides=[new(active,15,20)], Rules=["expiry","credit","remaining"] };
+        var policy = SwitchPolicy.Default with { WhileRunning=true, Week=15, Overrides=[new(active,15,20)], Rules=["expiry","credit","remaining"] };
         await client.CommandAsync("switchPolicy",language:JsonSerializer.Serialize(policy));
         Check(client.State.Settings.SwitchPolicy?.Limits(active).Week == 20 && client.State.Settings.SwitchPolicy.Week == 15, "Rule persistence");
         await client.CommandAsync("resumeInterruptedTasks", value: true);

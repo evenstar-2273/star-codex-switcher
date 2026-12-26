@@ -22,6 +22,8 @@ struct MacSwitchPolicy: Codable {
     var rules: [String] = []
     var plans = ["pro","plus","go","team","business","enterprise","edu","free"]
     var withoutCreditFirst = false
+    var accountIds: [UUID]?
+    var whileRunning = false
 }
 struct MacRecovery: Decodable {
     let account: UUID
@@ -64,7 +66,25 @@ struct MacSnapshot: Decodable {
 }
 struct MacBadge: Decodable { let key: String; let label: String; let background: String; let foreground: String; let border: String }
 struct MacPresentation: Decodable, Identifiable { let id: UUID; let badge: MacBadge; let windows: [MacQuota]; let authenticationFailed: Bool; let error: String?; let reset: String }
+struct MacResumeRow: Decodable, Identifiable {
+    let id: String
+    let title: String
+    let status: String
+    let canCancel: Bool
+    let canRetry: Bool
+}
 struct MacProgress: Decodable {
+    let sessions: [MacResumeRow]?
+    var needsReview: Bool { sessions?.contains { $0.canRetry || $0.status == "结果未确认" } == true }
+    var title: String {
+        if percent == 100 { return "操作完成" }
+        switch activity {
+        case "countdown": return "切号倒计时"
+        case "reauthorize": return "需要重新授权"
+        case "authorizing": return "正在等待浏览器授权"
+        default: return "正在切换账号"
+        }
+    }
     let percent: Int; let message: String; let notice: String?; let activity: String?
     let choiceId: String?; let seconds: Int?; let hint: String?; let disconnected: Bool?
 }

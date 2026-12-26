@@ -249,6 +249,15 @@ internal static class SessionVisibilityChecks
         Put("global",ProjectAccountState.Hosts,new { t1="local",t2="remote" });
         Put(source, order, new[] {"codex:project:b","private-source","codex:project:a"});
         Put(dest, order, new[] {"codex:project:a","remote","codex:project:b"});
+        const string sections = "sidebar-custom-sections-v3";
+        Put(source,sections,new { original = new { sections = new[] {
+            new { hostSectionIds = new { local="same" }, itemKeys = new[]{"codex:project:b","codex:project:a","codex:project:a","codex:thread:local:t1","codex:project:private"} }
+        } } });
+        Put(dest,sections,new { other = new { sections = new[] {
+            new { hostSectionIds = new { local="same" }, itemKeys = new[]{"private"} },
+            new { hostSectionIds = new { local="different" }, itemKeys = new[]{"codex:project:b"} }
+        } } });
+        var originalSections = Read(sections);
         Put(source, expanded, false); Put(dest, list, true);
         var state = Path.Combine(dir,"state_5.sqlite"); File.WriteAllBytes(state, []);
         using var local = Open(state);
@@ -258,11 +267,24 @@ internal static class SessionVisibilityChecks
         local.Query("INSERT INTO threads VALUES ('t1',0,1,1),('t2',0,1,0)");
         using var repair = new SessionVisibilityRepair(dir,default);
         repair.Apply(target,null);
+        var groups = JsonNode.Parse(Read(sections)!)!["other"]!["sections"]!;
+        Check(groups[0]!["itemKeys"]!.ToJsonString() == """["private","codex:project:a"]""" &&
+            groups[1]!["itemKeys"]!.ToJsonString() == """["codex:project:b"]""", "Only append missing local projects once without moving existing projects or chats");
         Check(Read(order) == """["codex:project:b","remote","codex:project:a"]""" && Read(expanded) == "false" && Read(list) == null,
             "Native sidebar preserves private slots, local order, default and explicit collapse");
         Check(Read(pins) == """["t1"]""" && File.ReadAllText(old) == "obsolete","Only verified local pins seed new owner, JSON stays untouched");
         repair.Restore();
+        Check(Read(sections) == originalSections,"Restore exact sections on rollback");
         Check(Read(expanded) == null && Read(list) == "true" && Read(pins) == null && Read(order)!.StartsWith("""["codex:project:a"""), "Native sidebar rollback");
+        var sourceSections = JsonNode.Parse(db.Query("SELECT value FROM settings WHERE scope=? AND key=?",source,sections).Single()["value"]!);
+        var restricted = JsonNode.Parse(originalSections!);
+        var locals = JsonNode.Parse("""{"local-projects":{"a":{},"b":{}}}""")!.AsObject();
+        Check(!DesktopSidebar.FillSections(sourceSections,restricted,locals,locals,["codex:project:a"]),"Pinned projects stay out of custom groups");
+        locals["local-projects"]!["a"]!["chatGptBacking"] = true;
+        Check(!DesktopSidebar.FillSections(sourceSections,restricted,locals,locals,[]),"Cloud project cannot be added to local groups");
+        locals["local-projects"]!["a"]!.AsObject().Clear();
+        locals["app-server-pending-project-deletions-by-host"] = JsonNode.Parse("""{"local":{"a":{}}}""");
+        Check(!DesktopSidebar.FillSections(sourceSections,restricted,locals,locals,[]),"Pending deletion is respected");
         Put(dest,pins,Array.Empty<string>());
         using var repeat = new SessionVisibilityRepair(dir,default);
         repeat.Apply(target,null);

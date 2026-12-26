@@ -27,7 +27,9 @@ public sealed partial class GuardedAccountClient : IAccountClient, IResetCardCli
     private TimeSpan loginCancellationTimeout = TimeSpan.FromSeconds(8);
     private IAccountRuntime? core;
     private GuardedSwitch? transaction;
-    private SwitchTaskGuard? taskGuard;
+    private volatile SwitchTaskGuard? taskGuard;
+    private SwitchRecovery? lastRecovery;
+    private Guid? recoveryAccount;
     public event Action<Guid, string>? AutomaticSwitchRequested;
     private QuotaSwitch? proposedSwitch;
     private Guid? cancelledSource;
@@ -157,7 +159,7 @@ public sealed partial class GuardedAccountClient : IAccountClient, IResetCardCli
                 cancelledSource = null;
             if (cancelledSource.HasValue || QuotaSwitch.Select(state, Fresh, DateTimeOffset.UtcNow, switchConfig.LastUsed) is not { } plan) return;
             var tasks = await desktop.SnapshotAsync(usageLifetime.Token, requireConnected: true);
-            if (tasks == null || tasks.Any(t => t.Waiting) || stopping || busy ||
+            if (tasks == null || tasks.Any(t => t.Waiting) || tasks.Length > 0 && !switchConfig.Policy.WhileRunning || stopping || busy ||
                 generation != Volatile.Read(ref usageGeneration) || !desktop.Options.AutoSwitch || state.Settings.SwitchPolicy != switchConfig.Policy || State.ActiveAccountID != plan.From) return;
             proposedSwitch = plan;
             AutomaticSwitchRequested?.Invoke(plan.To, plan.Ticket);
@@ -168,7 +170,8 @@ public sealed partial class GuardedAccountClient : IAccountClient, IResetCardCli
     private async Task ValidateQuotaSwitchAsync(QuotaSwitch plan, CancellationToken ct)
     {
         const string changed = "账号或额度状态发生变化，已停止自动切换。";
-        if (!desktop.Options.AutoSwitch || core?.State.ActiveAccountID != plan.From) throw new IOException(changed);
+        if (!desktop.Options.AutoSwitch || core?.State.ActiveAccountID != plan.From ||
+            !switchConfig.Policy.Includes(plan.From) || !switchConfig.Policy.Includes(plan.To)) throw new IOException(changed);
         var from = LoginCredential.Read(CredentialPath(plan.From));
         var to = LoginCredential.Read(CredentialPath(plan.To));
         var live = LoginCredential.Read(Path.Combine(activeHome, "auth.json"));
@@ -295,7 +298,7 @@ public sealed partial class GuardedAccountClient : IAccountClient, IResetCardCli
             return ++usageGeneration;
         }
     }
-    private static string Fingerprint(byte[] bytes) => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes));
+    internal static string Fingerprint(byte[] bytes) => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes));
     private void DetectChangedCredentials() {
         if (core == null || !initialized || usageLifetime.IsCancellationRequested) return;
         foreach (var row in core.State.Accounts) {
@@ -347,7 +350,7 @@ public sealed partial class GuardedAccountClient : IAccountClient, IResetCardCli
         try {
             SecureFiles.RejectLinks(TaskPreference);
             var saved = System.Text.Json.JsonSerializer.Deserialize<LiveTaskOptions>(File.ReadAllBytes(TaskPreference));
-            if (saved is { Enabled: true }) this.desktop.Options = saved with { AutoSwitch = saved.Resume && saved.AutoSwitch };
+            if (saved is { Enabled: true }) this.desktop.Options = saved;
         } catch (FileNotFoundException) { }
         catch (DirectoryNotFoundException) { }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException) {
@@ -490,6 +493,12 @@ public sealed partial class GuardedAccountClient : IAccountClient, IResetCardCli
             taskGuard?.Decide(command, language);
             return;
         }
+        if (command == "resumeCancel") {
+            (taskGuard?.Recovery ?? lastRecovery)?.Cancel(language);
+            return;
+        }
+        var reauthorizing = command == "authorizeSwitch";
+        if (reauthorizing) command = "switch";
         var intervalSetting = command == "quotaRefreshInterval";
         if (intervalSetting && (!int.TryParse(language, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var minutes) || minutes is < 0 or > 1440))
             throw new IOException("刷新间隔须为 1–1440 的整数分钟；禁用请选择禁用选项。");
@@ -512,7 +521,17 @@ public sealed partial class GuardedAccountClient : IAccountClient, IResetCardCli
         }
         try {
             if (core == null) throw new IOException("Account core is unavailable. Restart the app.");
+            if (command == "resumeRetry") {
+                if (lastRecovery == null || string.IsNullOrEmpty(language) || core.State.ActiveAccountID != recoveryAccount ||
+                    !core.State.ActiveIdentityConfirmed || !desktop.Options.Resume || core.State.IsAddingAccount || core.State.IsMutating)
+                    throw new IOException("当前登录或任务状态已改变，不能重试。");
+                busy = true; error = null; Notify();
+                var result = await lastRecovery.RunAsync(language,ReportSwitch,usageLifetime.Token);
+                ReportSwitch(new(100,"续跑检查完成。",result,Sessions:lastRecovery.Rows));
+                return;
+            }
             if (command is "switch" or "restart" or "remove" or "resetQuota" or "add" or "register") {
+                lastRecovery = null; recoveryAccount = null;
                 busy = true;
                 try { await StopManualReadsAsync(); }
                 finally { busy = false; }
@@ -528,8 +547,8 @@ public sealed partial class GuardedAccountClient : IAccountClient, IResetCardCli
                 var previous = desktop.Options;
                 var updated = command switch {
                     "liveTaskDetection" => previous with { Enabled = on, Resume = on && previous.Resume, AutoSwitch = on && previous.AutoSwitch },
-                    "resumeInterruptedTasks" => previous with { Resume = previous.Enabled && on, AutoSwitch = on && previous.AutoSwitch },
-                    _ => previous with { AutoSwitch = previous.Enabled && previous.Resume && on }
+                    "resumeInterruptedTasks" => previous with { Resume = previous.Enabled && on },
+                    _ => previous with { AutoSwitch = previous.Enabled && on }
                 };
                 SecureFiles.AtomicWrite(TaskPreference, System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(updated));
                 desktop.Options = updated;
@@ -549,6 +568,7 @@ public sealed partial class GuardedAccountClient : IAccountClient, IResetCardCli
                     !core.State.Accounts.Any(a => a.Profile.Id == accountID) ||
                     command == "restart" && accountID != State.ActiveAccountID) return;
                 busy = true; error = null; Notify();
+                if (reauthorizing && !await RenewSwitchTargetAsync(core, accountID.Value)) return;
                 var automatic = command == "switch" && language?.StartsWith("quota-", StringComparison.Ordinal) == true;
                 var plan = automatic ? proposedSwitch : null;
                 proposedSwitch = null;
@@ -558,7 +578,7 @@ public sealed partial class GuardedAccountClient : IAccountClient, IResetCardCli
                     return;
                 }
                 var targetName = automatic ? State.Accounts.Single(row => row.Profile.Id == accountID).Profile.DisplayName : null;
-                taskGuard = new SwitchTaskGuard(desktop, desktop.Options, automaticTarget: targetName);
+                taskGuard = new SwitchTaskGuard(desktop, desktop.Options, automaticTarget: targetName, whileRunning: switchConfig.Policy.WhileRunning);
                 var decision = await taskGuard.ConfirmAsync(SwitchProgressChanged, command == "restart", usageLifetime.Token);
                 if (decision == "switchCancel" && plan != null) cancelledSource = plan.From;
                 if (decision is "switchCancel" or "deferred") return;
@@ -604,6 +624,7 @@ public sealed partial class GuardedAccountClient : IAccountClient, IResetCardCli
             DetectChangedCredentials();
             if (QuotaReadException.IsAuthenticationFailure(State.Accounts.FirstOrDefault(row => row.Profile.Id == accountID)?.UsageError)) {
                 error = "该账号登录已失效，请先重新授权后再切换。";
+                if (!reauthorizing) OfferAuthorization(accountID.Value);
                 return;
             }
             // Invalidate pending results, not the account information already on
@@ -616,6 +637,11 @@ public sealed partial class GuardedAccountClient : IAccountClient, IResetCardCli
             Exception? transportError = null;
             try { await core.CommandAsync(command, accountID); }
             catch (Exception ex) { transportError = ex; }
+            if (transaction.RequiresAuthorization && !reauthorizing) {
+                error = "目标账号的登录已失效，请重新授权。当前登录已保留。";
+                OfferAuthorization(accountID.Value);
+                return;
+            }
             if (transaction.CloseAttempted && !transaction.OpenSucceeded) {
                 var failure = core.State.Error ?? transportError?.Message ?? "切换未完成。 / Switch failed.";
                 await StopCoreAsync();
@@ -639,11 +665,13 @@ public sealed partial class GuardedAccountClient : IAccountClient, IResetCardCli
                 if (taskGuard!.NeedsResume && desktop.Stop is { } stop && transaction.LaunchedLogin is { } login) {
                     ReportSwitch(new(95, "正在核对中断的任务，等待 Codex 就绪…"));
                     var result = core.State.ActiveAccountID == accountID
-                        ? await taskGuard.ResumeAsync(stop, login.Account, login.Email, usageLifetime.Token)
+                        ? await taskGuard.ResumeAsync(stop, login.Account, login.Email, usageLifetime.Token, ReportSwitch)
                         : "当前账号尚未确认，已跳过自动续跑。";
                     notice = string.IsNullOrEmpty(notice) ? result : notice + "\n" + result;
                 }
-                ReportSwitch(completed with { Notice = notice ?? desktop.LaunchNotice });
+                lastRecovery = taskGuard.Recovery;
+                recoveryAccount = accountID;
+                ReportSwitch(completed with { Notice = notice ?? desktop.LaunchNotice, Sessions = lastRecovery?.Rows });
             }
         } finally {
             taskGuard = null; transaction?.Dispose(); transaction = null; busy = false; ExitCommands(); Notify();
@@ -767,8 +795,9 @@ public sealed partial class GuardedAccountClient : IAccountClient, IResetCardCli
         if (ownsSubscriptionReader) (subscriptionReader as IDisposable)?.Dispose();
         commands.Dispose(); loginCancellation.Dispose(); usageReads.Dispose(); usageLifetime.Dispose();
     }
-    private sealed class HostedRuntime(CoreClient client) : IAccountRuntime {
+    internal sealed class HostedRuntime(CoreClient client) : IAccountRuntime {
         public AccountSnapshot State => client.State;
+        public string? AuthorizedFingerprint => client.AuthorizedFingerprint;
         public event Action? Changed { add => client.Changed += value; remove => client.Changed -= value; }
         public Task InitializeAsync() => client.InitializeAsync();
         public Task RefreshAccountCredentialAsync(Guid id, CancellationToken ct) => client.RefreshAccountCredentialAsync(id, ct);
@@ -780,4 +809,4 @@ public sealed partial class GuardedAccountClient : IAccountClient, IResetCardCli
     }
 }
 
-internal interface IAccountRuntime : IAccountClient, IAsyncDisposable { Task InitializeAsync(); Task RefreshAccountCredentialAsync(Guid id, CancellationToken ct) => Task.CompletedTask; }
+internal interface IAccountRuntime : IAccountClient, IAsyncDisposable { string? AuthorizedFingerprint => null; Task InitializeAsync(); Task RefreshAccountCredentialAsync(Guid id, CancellationToken ct) => Task.CompletedTask; }

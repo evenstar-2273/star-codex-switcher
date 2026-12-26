@@ -24,6 +24,7 @@ public sealed class CoreClient : IAccountClient, IAsyncDisposable
     private readonly ConcurrentDictionary<Guid, SemaphoreSlim> profileWrites = new();
     private readonly ConcurrentDictionary<int, Guid> nativeReadAccounts = new();
     private readonly ConcurrentDictionary<Guid, byte> deletedAccounts = new();
+    internal string? AuthorizedFingerprint { get; private set; }
     internal Func<BrowserAuthorization> AuthorizationFactory { get; set; } = () => new();
     internal Func<string>? AuthorizationAccentPreference { get; init; }
     internal Func<OfficialUsageReader> NativeUsageFactory { get; set; } = () => new();
@@ -174,6 +175,7 @@ public sealed class CoreClient : IAccountClient, IAsyncDisposable
                         var credential = await authorization.LoginAsync(openBrowser, cancellation.Token, AuthorizationAccentPreference);
                         cancellation.Token.ThrowIfCancellationRequested();
                         SecureFiles.AtomicWrite(Path.Combine(path, "auth.json"), credential.Bytes);
+                        AuthorizedFingerprint = GuardedAccountClient.Fingerprint(credential.Bytes);
                     }
                     break;
                 case "readAccountUsage":

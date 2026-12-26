@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import SwiftUI
 
@@ -101,7 +102,17 @@ struct AntigravityOverview: View {
                 }
             }
         }
-        .task(id: model.ready) { if model.ready { await load() } }
+        .task(id: model.ready) {
+            guard model.ready else { return }
+            await load()
+            while !Task.isCancelled {
+                await model.observeAg()
+                do { try await Task.sleep(for: .seconds(10)) } catch { return }
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            Task { await model.observeAg() }
+        }
         .onChange(of: rows.map(\.id)) { _, ids in
             selection.formIntersection(ids)
             if page * pageSize >= ids.count { page = max(0, (ids.count - 1) / pageSize) }

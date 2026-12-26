@@ -15,9 +15,11 @@ internal static class LiveTaskChecks
     {
         public LiveTurn[]? Current = [];
         public int Reads;
+        public bool Pending;
         public readonly List<Guid> Sent = [];
         public Task<LiveTurn[]?> SnapshotAsync(CancellationToken ct, bool requireConnected = false) { Reads++; return Task.FromResult(Current); }
         public Task<string> ResumeAsync(LiveTurn task, StopWindow stop, string account, string email, CancellationToken ct) {
+            if (Pending) return Task.FromResult("pending");
             Sent.Add(task.ThreadId);
             if (Sent.Count == 2) throw new IOException("Reply lost");
             return Task.FromResult("started");
@@ -48,6 +50,11 @@ internal static class LiveTaskChecks
             Settings = choices.Settings with { SwitchPolicy = p } },usage,now)?.To;
         Usage? Mixed(Guid id) => id == from ? Fresh(id) : id == to ? Fresh(id)! with { PlanType="pro" } :
             new Usage(31, now.AddDays(1), 75, now.AddHours(1), 1, now.AddHours(1));
+        Check(Pick(policy with { AccountIds = [from, alt] },Mixed) == alt &&
+            Pick(policy with { AccountIds = [alt, to] },Mixed) == null &&
+            Pick(policy with { AccountIds = [] },Mixed) == null, "Auto-switch scope restricts the current login and candidates");
+        Check(QuotaSwitch.Select(stateWithQuota with { Settings = stateWithQuota.Settings with { ResumeInterruptedTasks = false } },
+            Fresh,now)?.To == to, "Idle switching does not require automatic resume");
         Check(Pick(policy,Mixed) == to && Pick(policy with { Overrides = [] },Mixed) == null, "Account threshold overrides global, default compares margins");
         Check(Pick(policy with { Rules = ["remaining"] },Mixed) == alt &&
               Pick(policy with { Rules = ["plan","remaining"] },Mixed) == to &&
@@ -71,6 +78,13 @@ internal static class LiveTaskChecks
         source.Current = [a];
         try { await guard.CheckAgainAsync(ct); throw new Exception("New activity during validation went unnoticed."); }
         catch (IOException) { }
+        var idleOnly = new SwitchTaskGuard(source, new(true,false,true), automaticTarget:"B");
+        Check(await idleOnly.ConfirmAsync(null,false,ct) == "deferred","Busy desktop waits for a later idle refresh");
+        source.Current = [];
+        Check(await idleOnly.ConfirmAsync(null,false,ct) == "idle","Idle handoff allowed without resume");
+        source.Current = [a];
+        try { await idleOnly.CheckAgainAsync(ct); throw new Exception("Idle switch interrupted a new turn"); }
+        catch (IOException) { }
         var ticks = new List<int>();
         guard = Guard();
         source.Current = [a, child, b];
@@ -83,6 +97,17 @@ internal static class LiveTaskChecks
         Check(source.Sent.SequenceEqual([a.ThreadId, b.ThreadId]) && message.Contains("未确认结果"), "Only roots resume, lost reply is not retried.");
         await guard.ResumeAsync(new(100, 110), "test", "fixture@example.test", ct);
         Check(source.Sent.Count == 2, "A snapshot can be consumed only once.");
+        var recovery = guard.Recovery!;
+        Check(recovery.Rows is [{Status:"已续跑"}, {Status:"结果未确认",CanRetry:false}], "Unconfirmed request is never retryable");
+        var probe = new Tasks { Pending = true };
+        var batch = new SwitchRecovery(probe,[a,b],new(100,110),"test","fixture@example.test",
+            TimeSpan.FromMilliseconds(4),TimeSpan.FromMilliseconds(150));
+        await batch.RunAsync(null,progress => batch.Cancel(progress.Sessions![0].Id),ct);
+        Check(batch.Rows is [{Status:"已取消",CanRetry:false},{CanRetry:true}] && probe.Sent.Count == 0,"Cancel one, time out the other");
+        probe.Pending = false;
+        await batch.RunAsync(batch.Rows[1].Id,null,ct);
+        Check(probe.Sent.SequenceEqual([b.ThreadId]) && batch.Rows[1].Status == "已续跑","Retry just the selected timed out turn");
+        try { await batch.RunAsync(batch.Rows[1].Id,null,ct); throw new Exception("Retried a completed turn."); } catch (IOException) { }
         source.Current = [a];
         guard = Guard();
         var cancel = await guard.ConfirmAsync(p => {

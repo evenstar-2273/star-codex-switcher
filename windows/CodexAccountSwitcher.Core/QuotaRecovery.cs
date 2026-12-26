@@ -55,7 +55,8 @@ public sealed partial class GuardedAccountClient
         var history = new Dictionary<Guid,long>(data.LastUsed);
         if (remove) {
             history.Remove(id);
-            data = data with { Policy = data.Policy with { Overrides = data.Policy.Overrides.Where(v => v.Id != id).ToArray() },
+            data = data with { Policy = data.Policy with { Overrides = data.Policy.Overrides.Where(v => v.Id != id).ToArray(),
+                AccountIds = data.Policy.AccountIds?.Where(candidate => candidate != id).ToArray() },
                 Watches = data.Watches.Where(w => w.Account != id).ToArray() };
         } else history[id] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         try { SaveConfig(data with { LastUsed = history }); }
@@ -79,7 +80,8 @@ public sealed partial class GuardedAccountClient
         try {
             if (command == "switchPolicy") {
                 var policy = JsonSerializer.Deserialize<SwitchPolicy>(text ?? "", AccountSnapshot.JsonOptions);
-                if (policy?.Valid() != true || policy.Overrides.Any(o => !State.Accounts.Any(a => a.Profile.Id == o.Id)))
+                if (policy?.Valid() != true || policy.AccountIds?.Any(id => !State.Accounts.Any(a => a.Profile.Id == id)) == true ||
+                    policy.Overrides.Any(o => !State.Accounts.Any(a => a.Profile.Id == o.Id)))
                     throw new IOException("请检查额度阈值、账号和优先顺序。");
                 SaveConfig(switchConfig with { Policy = policy });
                 cancelledSource = null; proposedSwitch = null;

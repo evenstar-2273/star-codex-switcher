@@ -6,6 +6,8 @@
 
 1.0.27 的保留窗口与授权恢复流程参考 jlcodes99 和贡献者的 [Cockpit Tools v1.6.9 桌面后台重载](https://github.com/jlcodes99/cockpit-tools/blob/v1.6.9/src-tauri/src/modules/antigravity_service_reload.rs) 和 [授权恢复弹窗](https://github.com/jlcodes99/cockpit-tools/blob/v1.6.9/src/components/antigravity/AntigravityRecoveryDialog.tsx)。Codex 相关实现参考同版本的 [本地侧栏](https://github.com/jlcodes99/cockpit-tools/blob/v1.6.9/src-tauri/src/modules/ssh_server_sidebar.rs)、[切号顺序](https://github.com/jlcodes99/cockpit-tools/blob/v1.6.9/src-tauri/src/modules/codex_switch_order.rs) 与 [会话续跑](https://github.com/jlcodes99/cockpit-tools/blob/v1.6.9/src-tauri/src/modules/codex_app_enhancements/session_resume.js)。本项目适配到原生 Windows 和 Mac 界面、共享的账号服务和本机任务检测通道。
 
+1.0.28 参考 Cockpit Tools v1.6.9 的 [Antigravity 当前登录核对](https://github.com/jlcodes99/cockpit-tools/blob/v1.6.9/src-tauri/src/modules/antigravity_active_sync.rs)、[自定义分组补齐](https://github.com/jlcodes99/cockpit-tools/blob/v1.6.9/src-tauri/src/modules/ssh_server_sidebar.rs#L129)、[自动切号范围](https://github.com/jlcodes99/cockpit-tools/blob/v1.6.9/src-tauri/src/modules/codex_account_mutations_quota.rs#L1139)、[运行中切号](https://github.com/jlcodes99/cockpit-tools/blob/v1.6.9/src-tauri/src/commands/codex_active_switch.rs)、[逐会话续跑](https://github.com/jlcodes99/cockpit-tools/blob/v1.6.9/src/components/codex/CodexRecoveryResults.tsx) 和 [重新授权后继续切号](https://github.com/jlcodes99/cockpit-tools/blob/v1.6.9/src/pages/useCodexAccountsOAuthController.ts#L1270)。本地核对仅更新已保存账号的当前标记，不从回退文件推断活跃账号。授权续切使用原账号标识并核对本次浏览器授权结果。
+
 上游声明采用 [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/deed.zh-hans)。从上游沿用和适配的内容遵循该许可，保留署名、非商业用途及相同方式共享要求。上游作者和 Google 均未为本项目背书。
 
 原有本地记录和 Cockpit 导入数据可能不携带客户端标识，使用兼容默认值续期。显式携带不同客户端标识时会要求重新授权。桌面客户端配置与用户账号令牌分别处理，日志和界面不显示令牌或授权码。
